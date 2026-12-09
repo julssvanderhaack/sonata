@@ -10,7 +10,9 @@ junto al escritorio [Omarchy](https://omarchy.org), cuyos colores sigue.
 
 | Ecualizador | Espectro |
 |---|---|
-| ![Ecualizador de 10 bandas con su curva](docs/capturas/ecualizador.png) | ![Espectro en tiempo real](docs/capturas/espectro.png) |
+| ![Ecualizador de 10 bandas con su curva](docs/capturas/ecualizador.png) | ![Espectro en tiempo real, en barras](docs/capturas/espectro.png) |
+
+![La biblioteca por álbumes y el espectro en espejo](docs/capturas/biblioteca.png)
 
 <img src="docs/capturas/media-pantalla.png" alt="A media pantalla: reproducción arriba y lista debajo" width="420">
 
@@ -48,7 +50,9 @@ letras de las capturas son inventadas, y el tema es Cobalt2 de Omarchy.*
 - Un limitador en lugar de recortar cuando algo pasa de 0 dB, y fundidos
   cortos al pausar, saltar o mover el ecualizador: sin chasquidos.
 - **Espectro** en tiempo real: una curva continua de 20 Hz hasta la frecuencia de
-  Nyquist de la canción (la mitad de su frecuencia de muestreo).
+  Nyquist de la canción (la mitad de su frecuencia de muestreo). Un clic sobre él
+  cambia de estilo — curva, barras, bloques, espejo, línea u onda — y el clic
+  derecho deja elegirlo; se recuerda el último.
 - **Listas** en pestañas: arrastrar y soltar, búsqueda, ordenar, quitar duplicados,
   importar y exportar M3U.
 - Se adapta al tamaño de la ventana: lista y reproducción lado a lado, una encima de
@@ -71,8 +75,8 @@ distribución basada en Arch al día (Arch, Omarchy, EndeavourOS, CachyOS…):
 
 ```sh
 sudo pacman -S --needed qt6-base ffmpeg taglib pipewire
-unzip sonata-1.0.0-linux-x86_64.zip
-cd sonata-1.0.0-linux-x86_64
+unzip sonata-1.1.0-linux-x86_64.zip
+cd sonata-1.1.0-linux-x86_64
 ./install.sh            # en ~/.local (sin sudo)
 # sudo ./install.sh --system   # para todos los usuarios, en /usr/local
 ```

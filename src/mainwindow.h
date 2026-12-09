@@ -75,6 +75,8 @@ protected:
 
 private:
     QWidget *buildListPane();       // "Biblioteca | Listas" over the two
+    QToolButton *buildLogoButton();   // Sonata's icon and name: the application menu
+    void jumpToPlaying();
     QWidget *buildPlaylistPane();
     void setLibraryShown(bool on);
     void songMenu(Playlist *pl, const QList<int> &rows, const QPoint &global, bool inList);
@@ -128,7 +130,7 @@ private:
     Library *lib_;
     LibraryView *libView_;
     QStackedWidget *listStack_;
-    QToolButton *modeLib_, *modeLists_;
+    QToolButton *modeLib_, *modeLists_, *logoBtn_ = nullptr;
 
     // widgets
     QTabBar *tabs_ = nullptr;

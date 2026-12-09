@@ -75,6 +75,8 @@ static QString humanDuration(double s)
 
 // ─────────────────────────── construction ───────────────────────────
 
+static constexpr int kGap = 6;   // around and between the cards
+
 MainWindow::MainWindow()
 {
     setWindowTitle("Sonata");
@@ -84,12 +86,16 @@ MainWindow::MainWindow()
     engine_ = new Engine(this);
     fetcher_ = new LyricsFetcher(this);
 
+    // Three rounded cards (list, now playing, transport) on the darker window,
+    // a gap between them: the look of Luna, Cid and SkyTermX.
     auto *central = new QWidget;
+    central->setObjectName("root");
     auto *v = new QVBoxLayout(central);
-    v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(0);
+    v->setContentsMargins(kGap, kGap, kGap, kGap);
+    v->setSpacing(kGap);
     split_ = new QSplitter(Qt::Horizontal);
-    split_->setHandleWidth(1);
+    split_->setObjectName("split");
+    split_->setHandleWidth(kGap);
     split_->setChildrenCollapsible(true);
     lib_ = new Library(this);
     libView_ = new LibraryView(lib_);
@@ -232,19 +238,7 @@ MainWindow::MainWindow()
     sc(Qt::CTRL | Qt::Key_E, [this] { setExtrasVisible(true); eqTab_->click(); });
     sc(Qt::CTRL | Qt::Key_G, [this] { setExtrasVisible(true); specTab_->click(); });
     sc(Qt::CTRL | Qt::Key_K, [this] { setExtrasVisible(!extrasWanted_); });
-    sc(Qt::CTRL | Qt::Key_J, [this] {   // jump to what's playing
-        if (!playingList_) return;
-        if (!lists_.contains(playingList_)) {
-            const Item *it = playingList_->find(playingUid_);
-            setLibraryShown(true);
-            if (it) libView_->reveal(playingList_, it->info.path);
-            return;
-        }
-        setLibraryShown(false);
-        tabs_->setCurrentIndex(lists_.indexOf(playingList_));
-        const int r = playingList_->rowOf(playingUid_);
-        if (r >= 0) table_->scrollTo(proxy_->mapFromSource(playingList_->index(r, 0)), QAbstractItemView::PositionAtCenter);
-    });
+    sc(Qt::CTRL | Qt::Key_J, [this] { jumpToPlaying(); });
     sc(Qt::CTRL | Qt::Key_I, [this] {   // the selected songs, else the one playing
         Playlist *pl = currentList();
         QList<int> rows;
@@ -292,6 +286,7 @@ QWidget *MainWindow::buildPlaylistPane()
     th->setContentsMargins(0, 0, 6, 0);
     th->setSpacing(0);
     tabs_ = new QTabBar;
+    tabs_->setCursor(Qt::PointingHandCursor);
     tabs_->setMovable(true);
     tabs_->setExpanding(false);
     tabs_->setDrawBase(false);
@@ -442,7 +437,8 @@ QWidget *MainWindow::buildPlaylistPane()
 
 QWidget *MainWindow::buildNowPane()
 {
-    auto *pane = new QWidget;
+    auto *pane = new QFrame;
+    pane->setProperty("role", "card");
     auto *v = new QVBoxLayout(pane);
     v->setContentsMargins(20, 18, 20, 8);
     v->setSpacing(12);
@@ -492,7 +488,7 @@ QWidget *MainWindow::buildNowPane()
     ev->setContentsMargins(0, 0, 0, 0);
     ev->setSpacing(12);
     auto *modeRow = new QHBoxLayout;
-    modeRow->setSpacing(0);
+    modeRow->setSpacing(4);
     lyricsTab_ = new QToolButton;
     lyricsTab_->setText("Letra");
     eqTab_ = new QToolButton;
@@ -599,7 +595,7 @@ QWidget *MainWindow::buildTransport()
     auto *bar = new QFrame;
     bar->setProperty("role", "bar");
     auto *h = new QHBoxLayout(bar);
-    h->setContentsMargins(10, 6, 14, 6);
+    h->setContentsMargins(6, 5, 8, 5);   // the card's gap and border already stand it off the edge
     h->setSpacing(4);
     prevBtn_ = new GlyphButton(Glyph::Prev, 22, "Anterior (Ctrl+←)");
     playBtn_ = new GlyphButton(Glyph::Play, 24, "Reproducir / pausa (Espacio)");
@@ -760,6 +756,10 @@ void MainWindow::setExtrasVisible(bool on)
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
     if (o == nowPane_ && e->type() == QEvent::Resize) fitCover();
+    if (o == listPane_ && e->type() == QEvent::Resize && logoBtn_) {   // Biblioteca | Listas come first
+        logoBtn_->setToolButtonStyle(listPane_->width() < 300 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+        logoBtn_->setVisible(listPane_->width() >= 230);
+    }
     if (table_ && o == table_->horizontalHeader() && e->type() == QEvent::Resize) {
         // Qt runs the vertical scrollbar beside the column header too; start it at the first song
         const QString css = QString("QScrollBar:vertical { margin-top: %1px; }").arg(table_->horizontalHeader()->height());
@@ -878,15 +878,18 @@ QVector<Playlist *> MainWindow::allLists() const
 
 QWidget *MainWindow::buildListPane()
 {
-    auto *pane = new QWidget;
+    auto *pane = new QFrame;
+    pane->setProperty("role", "card");
     auto *v = new QVBoxLayout(pane);
-    v->setContentsMargins(0, 0, 0, 0);
+    v->setContentsMargins(3, 3, 3, 3);   // keeps the square children clear of the rounded corners
     v->setSpacing(0);
     auto *modeRow = new QFrame;
     modeRow->setProperty("role", "panel");
     auto *h = new QHBoxLayout(modeRow);
-    h->setContentsMargins(6, 4, 6, 0);
-    h->setSpacing(0);
+    h->setContentsMargins(3, 3, 6, 4);
+    h->setSpacing(6);
+    h->addWidget(logoBtn_ = buildLogoButton());
+    pane->installEventFilter(this);   // a narrow list keeps only the logo's icon
     modeLib_ = new QToolButton;
     modeLib_->setText("Biblioteca");
     modeLib_->setToolTip("Tu música por álbumes, artistas y carpetas (Ctrl+B)");
@@ -895,12 +898,9 @@ QWidget *MainWindow::buildListPane()
     modeLists_->setToolTip("Tus listas de reproducción (Ctrl+B)");
     for (QToolButton *b : {modeLib_, modeLists_}) {
         b->setCheckable(true);
-        b->setProperty("role", "pagetab");
+        b->setProperty("role", "segment");
         b->setCursor(Qt::PointingHandCursor);
         b->setFocusPolicy(Qt::NoFocus);
-        QFont f = b->font();
-        f.setBold(true);
-        b->setFont(f);
         h->addWidget(b);
     }
     h->addStretch();
@@ -912,6 +912,77 @@ QWidget *MainWindow::buildListPane()
     connect(modeLib_, &QToolButton::clicked, this, [this] { setLibraryShown(true); });
     connect(modeLists_, &QToolButton::clicked, this, [this] { setLibraryShown(false); });
     return pane;
+}
+
+// Sonata's icon and name, top left: the application menu.
+QToolButton *MainWindow::buildLogoButton()
+{
+    auto *b = new QToolButton;
+    b->setProperty("role", "logo");
+    b->setIcon(QIcon::fromTheme("sonata", QIcon(":/sonata.svg")));
+    b->setIconSize(QSize(18, 18));
+    b->setText("Sonata");
+    b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    b->setToolTip("Menú de Sonata");
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFocusPolicy(Qt::NoFocus);
+    b->setPopupMode(QToolButton::InstantPopup);
+    auto *m = new QMenu(b);
+    // the shortcuts are shown, not registered again: the window already owns them
+    auto add = [this, m](const QString &text, const char *keys, auto fn) {
+        QAction *a = m->addAction(text, this, fn);
+        a->setShortcut(QKeySequence(keys));
+        a->setShortcutContext(Qt::WidgetShortcut);
+        a->setShortcutVisibleInContextMenu(true);
+        return a;
+    };
+    add("Añadir archivos…", "Ctrl+O", [this] { openFilesDialog(false); });
+    add("Añadir carpeta…", "Ctrl+Shift+O", [this] { openFilesDialog(true); });
+    add("Nueva lista", "Ctrl+T", [this] {
+        setLibraryShown(false);
+        addList(new Playlist(QString("Lista %1").arg(lists_.size() + 1), this), true);
+    });
+    m->addSeparator();
+    QAction *lib = add("Biblioteca", "Ctrl+B", [this] { setLibraryShown(true); });
+    QAction *lists = add("Listas", "Ctrl+B", [this] { setLibraryShown(false); });
+    m->addSeparator();
+    QAction *lyr = add("Letra", "Ctrl+L", [this] { setExtrasVisible(true); lyricsTab_->click(); });
+    QAction *eq = add("Ecualizador", "Ctrl+E", [this] { setExtrasVisible(true); eqTab_->click(); });
+    QAction *spec = add("Espectro", "Ctrl+G", [this] { setExtrasVisible(true); specTab_->click(); });
+    QAction *extras = add("Mostrar letra, ecualizador y espectro", "Ctrl+K", [this] { setExtrasVisible(!extrasWanted_); });
+    m->addSeparator();
+    add("Ir a la canción que suena", "Ctrl+J", [this] { jumpToPlaying(); });
+    add("Editar etiquetas…", "Ctrl+I", [this] { editPlayingTags(); });
+    m->addSeparator();
+    add("Salir", "Ctrl+Q", [this] { close(); });
+    for (QAction *a : {lib, lists, lyr, eq, spec, extras}) a->setCheckable(true);
+    connect(m, &QMenu::aboutToShow, this, [=, this] {
+        const bool library = listStack_->currentWidget() == libView_;
+        lib->setChecked(library);
+        lists->setChecked(!library);
+        const bool shown = extrasWanted_;
+        lyr->setChecked(shown && pages_->currentWidget() == lyrics_);
+        eq->setChecked(shown && pages_->currentWidget() == eqScroll_);
+        spec->setChecked(shown && pages_->currentWidget() == spectrum_);
+        extras->setChecked(shown);
+    });
+    b->setMenu(m);
+    return b;
+}
+
+void MainWindow::jumpToPlaying()
+{
+    if (!playingList_) return;
+    if (!lists_.contains(playingList_)) {
+        const Item *it = playingList_->find(playingUid_);
+        setLibraryShown(true);
+        if (it) libView_->reveal(playingList_, it->info.path);
+        return;
+    }
+    setLibraryShown(false);
+    tabs_->setCurrentIndex(lists_.indexOf(playingList_));
+    const int r = playingList_->rowOf(playingUid_);
+    if (r >= 0) table_->scrollTo(proxy_->mapFromSource(playingList_->index(r, 0)), QAbstractItemView::PositionAtCenter);
 }
 
 void MainWindow::setLibraryShown(bool on)
@@ -1727,6 +1798,7 @@ void MainWindow::saveState()
         {"page", pages_->currentWidget() == eqScroll_ ? "eq" : pages_->currentWidget() == spectrum_ ? "spectrum" : "lyrics"},
         {"listVisible", listPane_->isVisible()},
         {"extrasVisible", extrasWanted_},
+        {"spectrumStyle", spectrum_->style()},
     };
     o["libraryFolders"] = QJsonArray::fromStringList(lib_->roots());
     o["libraryAlbumSort"] = int(lib_->albumSort());
@@ -1796,6 +1868,7 @@ void MainWindow::loadState()
     engine_->setEq(eq);
     if (o.value("page").toString() == "eq") eqTab_->click();
     else if (o.value("page").toString() == "spectrum") specTab_->click();
+    spectrum_->setStyle(o.value("spectrumStyle").toInt());
     if (!o.value("extrasVisible").toBool(true)) setExtrasVisible(false);
 
     // the library: ~/Music (or the XDG music folder) unless the user chose others

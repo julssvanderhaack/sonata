@@ -115,11 +115,10 @@ static void paintCover(QPainter *p, const QRect &r, const QString &track, bool r
     p->save();
     p->setRenderHint(QPainter::Antialiasing);
     p->setRenderHint(QPainter::SmoothPixmapTransform);
-    if (round) {
-        QPainterPath clip;
-        clip.addEllipse(r);
-        p->setClipPath(clip);
-    }
+    QPainterPath clip;
+    if (round) clip.addEllipse(r);
+    else clip.addRoundedRect(r, Theme::radius, Theme::radius);
+    p->setClipPath(clip, Qt::IntersectClip);
     if (pix.isNull()) {
         p->fillRect(r, t.bgLight);
         p->setFont(iconFont(std::max(10, r.width() / 3)));
@@ -194,7 +193,14 @@ public:
     void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
     {
         const Theme &t = Theme::get();
-        if (o.state & (QStyle::State_MouseOver | QStyle::State_Selected)) p->fillRect(o.rect, t.bgLight);
+        if (o.state & (QStyle::State_MouseOver | QStyle::State_Selected)) {
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(o.state & QStyle::State_Selected ? t.selectedFill() : t.hoverFill());
+            p->drawRoundedRect(QRectF(o.rect).adjusted(2, 2, -2, -1), Theme::radius, Theme::radius);
+            p->restore();
+        }
         const QRect r = o.rect.adjusted(8, 8, -8, -6);
         const int side = r.width();
         paintCover(p, QRect(r.x(), r.y(), side, side), i.data(GroupModel::CoverRole).toString(), false);
@@ -225,8 +231,14 @@ public:
     void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
     {
         const Theme &t = Theme::get();
-        if (o.state & QStyle::State_Selected) p->fillRect(o.rect, t.selection);
-        else if (o.state & QStyle::State_MouseOver) p->fillRect(o.rect, t.bgLight);
+        if (o.state & (QStyle::State_MouseOver | QStyle::State_Selected)) {
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(o.state & QStyle::State_Selected ? t.selectedFill() : t.hoverFill());
+            p->drawRoundedRect(QRectF(o.rect).adjusted(3, 1, -3, -1), Theme::radius, Theme::radius);
+            p->restore();
+        }
         const QRect thumb(o.rect.x() + 12, o.rect.y() + 6, 36, 36);
         paintCover(p, thumb, i.data(GroupModel::CoverRole).toString(), true, glyph_);
         const int x = thumb.right() + 12, w = o.rect.right() - x - 10;
@@ -349,8 +361,8 @@ LibraryView::LibraryView(Library *lib, QWidget *parent) : QWidget(parent), lib_(
     auto *tabRow = new QFrame;
     tabRow->setProperty("role", "panel");
     auto *th = new QHBoxLayout(tabRow);
-    th->setContentsMargins(6, 4, 6, 2);
-    th->setSpacing(0);
+    th->setContentsMargins(3, 2, 6, 4);
+    th->setSpacing(4);
     const QStringList names{"Canciones", "Álbumes", "Artistas", "Carpetas", "Géneros"};
     for (int s = 0; s < names.size(); ++s) {
         auto *b = new QToolButton;
