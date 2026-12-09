@@ -75,8 +75,8 @@ distribución basada en Arch al día (Arch, Omarchy, EndeavourOS, CachyOS…):
 
 ```sh
 sudo pacman -S --needed qt6-base ffmpeg taglib pipewire
-unzip sonata-1.0.0-linux-x86_64.zip
-cd sonata-1.0.0-linux-x86_64
+unzip sonata-1.1.0-linux-x86_64.zip
+cd sonata-1.1.0-linux-x86_64
 ./install.sh            # en ~/.local (sin sudo)
 # sudo ./install.sh --system   # para todos los usuarios, en /usr/local
 ```
