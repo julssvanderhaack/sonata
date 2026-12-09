@@ -10,7 +10,9 @@ junto al escritorio [Omarchy](https://omarchy.org), cuyos colores sigue.
 
 | Ecualizador | Espectro |
 |---|---|
-| ![Ecualizador de 10 bandas con su curva](docs/capturas/ecualizador.png) | ![Espectro en tiempo real](docs/capturas/espectro.png) |
+| ![Ecualizador de 10 bandas con su curva](docs/capturas/ecualizador.png) | ![Espectro en tiempo real, en barras](docs/capturas/espectro.png) |
+
+![La biblioteca por álbumes y el espectro en espejo](docs/capturas/biblioteca.png)
 
 <img src="docs/capturas/media-pantalla.png" alt="A media pantalla: reproducción arriba y lista debajo" width="420">
 
