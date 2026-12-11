@@ -14,9 +14,9 @@ junto al escritorio [Omarchy](https://omarchy.org), cuyos colores sigue.
 
 ![La biblioteca por álbumes y el espectro en espejo](docs/capturas/biblioteca.png)
 
-<img src="docs/capturas/media-pantalla.png" alt="A media pantalla: reproducción arriba y lista debajo" width="420">
+<img src="docs/capturas/media-pantalla.png" alt="A media pantalla: lista arriba y reproducción debajo" width="420">
 
-*A media pantalla, la reproducción se pone encima de la lista. Las canciones, carátulas y
+*A media pantalla, la lista queda arriba y la reproducción debajo. Las canciones, carátulas y
 letras de las capturas son inventadas, y el tema es Cobalt2 de Omarchy.*
 
 ## Qué hace
@@ -75,8 +75,8 @@ distribución basada en Arch al día (Arch, Omarchy, EndeavourOS, CachyOS…):
 
 ```sh
 sudo pacman -S --needed qt6-base ffmpeg taglib pipewire
-unzip sonata-1.1.0-linux-x86_64.zip
-cd sonata-1.1.0-linux-x86_64
+unzip sonata-1.2.0-linux-x86_64.zip
+cd sonata-1.2.0-linux-x86_64
 ./install.sh            # en ~/.local (sin sudo)
 # sudo ./install.sh --system   # para todos los usuarios, en /usr/local
 ```
