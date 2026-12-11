@@ -831,8 +831,8 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e)
     return QMainWindow::eventFilter(o, e);
 }
 
-// Wide tile: list | now playing. Tall, narrow tile (half screen): now playing
-// on top of the list.
+// Wide tile: list | now playing. Tall, narrow tile (half screen): the list on
+// top, now playing under it.
 void MainWindow::resizeEvent(QResizeEvent *e)
 {
     QMainWindow::resizeEvent(e);
@@ -845,8 +845,7 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     repeatBtn_->setVisible(width() >= 520);
     if (stacked == (split_->orientation() == Qt::Vertical)) return;
     if (isVisible()) (stacked ? splitH_ : splitV_) = split_->saveState();   // remember the layout being left
-    split_->setOrientation(stacked ? Qt::Vertical : Qt::Horizontal);
-    split_->insertWidget(0, stacked ? nowPane_ : listPane_);
+    split_->setOrientation(stacked ? Qt::Vertical : Qt::Horizontal);   // the list stays first: left, or on top
     updateModeRow();
     fitCover();
     // once the splitter has its new geometry; stacked, the list gets the larger share
@@ -854,7 +853,7 @@ void MainWindow::resizeEvent(QResizeEvent *e)
         // where the user left it
         if (!(stacked ? splitV_ : splitH_).isEmpty() && split_->restoreState(stacked ? splitV_ : splitH_)) return;
         const int len = stacked ? split_->height() : split_->width();
-        split_->setSizes(stacked ? QList<int>{int(len * 0.4), int(len * 0.6)} : QList<int>{int(len * 0.56), int(len * 0.44)});
+        split_->setSizes(stacked ? QList<int>{int(len * 0.6), int(len * 0.4)} : QList<int>{int(len * 0.56), int(len * 0.44)});
     });
 }
 
@@ -1794,7 +1793,7 @@ void MainWindow::saveState()
                            {"replayGain", int(eq.replayGain)}}},
         {"eqCustom", eq_->customPresets()},
         {"split", QString::fromLatin1(splitH_.toBase64())},
-        {"splitStack", QString::fromLatin1(splitV_.toBase64())},
+        {"splitRows", QString::fromLatin1(splitV_.toBase64())},
         {"page", pages_->currentWidget() == eqScroll_ ? "eq" : pages_->currentWidget() == spectrum_ ? "spectrum" : "lyrics"},
         {"listVisible", listPane_->isVisible()},
         {"extrasVisible", extrasWanted_},
@@ -1839,9 +1838,9 @@ void MainWindow::loadState()
     hh->setSectionResizeMode(Playlist::ColTitle, QHeaderView::Stretch);
     hh->setStretchLastSection(false);
 
-    // "splitStack", not the old "splitV": that one was saved while the
-    // artwork squeezed the list
-    splitV_ = QByteArray::fromBase64(o.value("splitStack").toString().toLatin1());
+    // "splitRows", not the older "splitStack"/"splitV": those were saved with
+    // now playing on top, so their sizes would go to the wrong pane
+    splitV_ = QByteArray::fromBase64(o.value("splitRows").toString().toLatin1());
     splitH_ = QByteArray::fromBase64(o.value("split").toString().toLatin1());
     if (splitH_.isEmpty() || !split_->restoreState(splitH_)) split_->setSizes({620, 480});
     split_->setOrientation(Qt::Horizontal);   // resizeEvent decides the real layout
