@@ -6,10 +6,12 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <bit>
 #include <cmath>
 #include <numbers>
 
 static constexpr unsigned kN = 4096;           // ~10.8 Hz per bin at 44.1 kHz
+static constexpr unsigned kHalf = kN / 2;
 static constexpr double kLoHz = 20;            // the axis ends at the track's Nyquist (rate / 2)
 static constexpr double kFloorDb = -72;        // bottom of the view
 static constexpr int kAnnounceMs = 1400;       // how long a newly chosen style shows its name
@@ -19,14 +21,23 @@ SpectrumView::SpectrumView(Engine *engine, QWidget *parent) : QWidget(parent), e
 {
     samples_.resize(kN);
     window_.resize(kN);
-    fft_.resize(kN);
-    twiddle_.resize(kN / 2);
-    bitrev_.resize(kN);
     for (unsigned i = 0; i < kN; ++i)
         window_[i] = float(0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / (kN - 1)));   // Hann
-    for (unsigned i = 0; i < kN / 2; ++i) twiddle_[i] = std::polar(1.0f, float(-2 * std::numbers::pi * i / kN));
-    const unsigned bits = unsigned(std::log2(kN));
-    for (unsigned i = 0; i < kN; ++i) {
+    re_.resize(kHalf);
+    im_.resize(kHalf);
+    power_.resize(kHalf);
+    for (unsigned half = 1; half < kHalf; half <<= 1)
+        for (unsigned j = 0; j < half; ++j) {
+            twRe_.push_back(float(std::cos(std::numbers::pi * j / half)));
+            twIm_.push_back(float(-std::sin(std::numbers::pi * j / half)));
+        }
+    for (unsigned k = 0; k < kHalf; ++k) {
+        splitRe_.push_back(float(std::cos(2 * std::numbers::pi * k / kN)));
+        splitIm_.push_back(float(-std::sin(2 * std::numbers::pi * k / kN)));
+    }
+    bitrev_.resize(kHalf);
+    const unsigned bits = unsigned(std::countr_zero(kHalf));
+    for (unsigned i = 0; i < kHalf; ++i) {
         unsigned r = 0;
         for (unsigned b = 0; b < bits; ++b) r |= ((i >> b) & 1u) << (bits - 1 - b);
         bitrev_[i] = r;
@@ -39,25 +50,31 @@ SpectrumView::SpectrumView(Engine *engine, QWidget *parent) : QWidget(parent), e
     timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_, &QTimer::timeout, this, &SpectrumView::step);
     connect(engine_, &Engine::stateChanged, this, [this] {
-        if (isVisible() && !timer_.isActive()) {
+        if (isVisible() && exposed_ && !timer_.isActive()) {
             clock_.start();
             timer_.start();
         }
     });
 }
 
-void SpectrumView::showEvent(QShowEvent *)
+void SpectrumView::run(bool on)
 {
-    engine_->setScopeEnabled(true);
-    clock_.start();
-    timer_.start();
+    engine_->setScopeEnabled(on);
+    if (on) {
+        clock_.start();
+        timer_.start();
+    } else timer_.stop();
 }
 
-void SpectrumView::hideEvent(QHideEvent *)
+void SpectrumView::setExposed(bool on)
 {
-    engine_->setScopeEnabled(false);
-    timer_.stop();
+    if (exposed_ == on) return;
+    exposed_ = on;
+    if (isVisible()) run(on);
 }
+
+void SpectrumView::showEvent(QShowEvent *) { if (exposed_) run(true); }
+void SpectrumView::hideEvent(QHideEvent *) { run(false); }
 
 void SpectrumView::setStyle(int style, bool announce)
 {
@@ -89,48 +106,78 @@ void SpectrumView::contextMenuEvent(QContextMenuEvent *e)
     menu.exec(e->globalPos());
 }
 
-void SpectrumView::analyse(int rate, int points)
+void SpectrumView::buildSlices(int rate, int points)
 {
-    // in-place iterative radix-2 FFT of the windowed block
-    for (unsigned i = 0; i < kN; ++i) fft_[bitrev_[i]] = {samples_[i] * window_[i], 0.0f};
-    for (unsigned len = 2; len <= kN; len <<= 1) {
-        const unsigned half = len / 2, stride = kN / len;
-        for (unsigned i = 0; i < kN; i += len)
-            for (unsigned j = 0; j < half; ++j) {
-                const std::complex<float> t = fft_[i + j + half] * twiddle_[j * stride];
-                fft_[i + j + half] = fft_[i + j] - t;
-                fft_[i + j] += t;
-            }
-    }
-    // amplitude of a full-scale sine = 0 dB (Hann window sums to N/2)
-    const float norm = 2.0f / (kN / 2.0f);
-    const double binHz = double(rate) / kN;
-    const double hi = rate / 2.0;
-    auto magAt = [&](double hz) {   // linear interpolation between bins, for the narrow low slices
-        const double k = hz / binHz;
-        const unsigned k0 = std::min<unsigned>(unsigned(k), kN / 2 - 2);
-        const double fr = k - k0;
-        return float((1 - fr) * std::abs(fft_[k0]) + fr * std::abs(fft_[k0 + 1]));
-    };
-    // one value per curve point: the energy of the slice of spectrum around it
-    // (averaged, not the loudest bin, so the curve doesn't jitter)
-    target_.assign(size_t(points), 0.0f);
+    if (sliceRate_ == rate && slices_.size() == size_t(points)) return;
+    sliceRate_ = rate;
+    slices_.resize(size_t(points));
+    const double binHz = double(rate) / kN, hi = rate / 2.0;
     for (int i = 0; i < points; ++i) {
         const double u = double(i) / (points - 1), du = 0.5 / (points - 1);
         const double fc = kLoHz * std::pow(hi / kLoHz, u);
         const double f0 = kLoHz * std::pow(hi / kLoHz, u - du), f1 = kLoHz * std::pow(hi / kLoHz, u + du);
-        const unsigned k0 = unsigned(std::ceil(f0 / binHz)), k1 = std::min(unsigned(f1 / binHz), kN / 2 - 1);
-        float m;
-        if (k1 >= k0) {
-            double power = 0;
-            for (unsigned k = k0; k <= k1; ++k) power += std::norm(fft_[k]);
-            m = float(std::sqrt(power / (k1 - k0 + 1)));
-        } else {
-            m = magAt(fc);
+        Slice &s = slices_[size_t(i)];
+        s.k0 = unsigned(std::ceil(f0 / binHz));
+        s.k1 = std::min(unsigned(f1 / binHz), kHalf - 1);
+        s.fr = 0;
+        if (s.k0 > s.k1) {   // linear interpolation between bins, for the narrow low slices
+            const double k = fc / binHz;
+            s.k0 = std::min(unsigned(k), kHalf - 2);
+            s.k1 = 0;
+            s.fr = float(k - s.k0);
+            if (s.k0 == 0) s.k0 = 1, s.fr = 0;   // keeps k0 > k1, its mark (and bin 0 is only DC)
         }
         // music falls ~3 dB per octave; tilt it back so the treble isn't flat on the floor
-        const double db = 20 * std::log10(std::max(1e-9f, m * norm)) + 3 * std::log2(fc / 1000);
-        target_[size_t(i)] = float(std::clamp((db - kFloorDb) / -kFloorDb, 0.0, 1.0));
+        s.tilt = float(3 * std::log2(fc / 1000));
+    }
+}
+
+void SpectrumView::analyse(int rate, int points)
+{
+    float *re = re_.data(), *im = im_.data();
+    for (unsigned i = 0; i < kHalf; ++i) {
+        const unsigned at = bitrev_[i];
+        re[at] = samples_[2 * i] * window_[2 * i];
+        im[at] = samples_[2 * i + 1] * window_[2 * i + 1];
+    }
+    const float *wr = twRe_.data(), *wi = twIm_.data();
+    for (unsigned half = 1; half < kHalf; wr += half, wi += half, half <<= 1)
+        for (unsigned i = 0; i < kHalf; i += 2 * half) {
+            float *__restrict ar = re + i, *__restrict ai = im + i, *__restrict br = ar + half, *__restrict bi = ai + half;
+            for (unsigned j = 0; j < half; ++j) {
+                const float tr = br[j] * wr[j] - bi[j] * wi[j], ti = br[j] * wi[j] + bi[j] * wr[j];
+                br[j] = ar[j] - tr;
+                bi[j] = ai[j] - ti;
+                ar[j] += tr;
+                ai[j] += ti;
+            }
+        }
+    // back to the spectrum of the real signal; only its power is needed
+    for (unsigned k = 0; k < kHalf; ++k) {
+        const unsigned m = (kHalf - k) & (kHalf - 1);
+        const float er = 0.5f * (re[k] + re[m]), ei = 0.5f * (im[k] - im[m]);
+        const float odR = 0.5f * (im[k] + im[m]), odI = -0.5f * (re[k] - re[m]);
+        const float xr = er + odR * splitRe_[k] - odI * splitIm_[k], xi = ei + odR * splitIm_[k] + odI * splitRe_[k];
+        power_[k] = xr * xr + xi * xi;
+    }
+    // amplitude of a full-scale sine = 0 dB (Hann window sums to N/2)
+    const float normDb = 20 * std::log10(2.0f / (kN / 2.0f));
+    buildSlices(rate, points);
+    // one value per curve point: the energy of the slice of spectrum around it
+    // (averaged, not the loudest bin, so the curve doesn't jitter)
+    target_.resize(size_t(points));
+    for (size_t i = 0; i < size_t(points); ++i) {
+        const Slice &s = slices_[i];
+        float power = 0;
+        if (s.k0 <= s.k1) {
+            for (unsigned k = s.k0; k <= s.k1; ++k) power += power_[k];
+            power /= float(s.k1 - s.k0 + 1);
+        } else {
+            const float m = (1 - s.fr) * std::sqrt(power_[s.k0]) + s.fr * std::sqrt(power_[s.k0 + 1]);
+            power = m * m;
+        }
+        const float db = 10 * std::log10(std::max(1e-18f, power)) + normDb + s.tilt;
+        target_[i] = std::clamp((db - float(kFloorDb)) / float(-kFloorDb), 0.0f, 1.0f);
     }
     // a light [1 2 1] blur along the axis: one continuous line, not a comb
     for (int pass = 0; pass < 2; ++pass) {
@@ -208,7 +255,7 @@ void SpectrumView::paintBackground()
     bg_.fill(t.bg);
     QPainter p(&bg_);
     QFont f = font();
-    f.setPixelSize(10);
+    f.setPixelSize(t.px(10));
     p.setFont(f);
     const QRectF area = plotArea();
     const double hi = rate_ / 2.0;
@@ -253,7 +300,7 @@ void SpectrumView::paintEvent(QPaintEvent *)
     if (announced_.isValid() && announced_.elapsed() < kAnnounceMs) {   // the style just chosen, top right
         p.setRenderHint(QPainter::Antialiasing);
         QFont f = font();
-        f.setPixelSize(11);
+        f.setPixelSize(t.px(11));
         f.setBold(true);
         p.setFont(f);
         const QString name = QString::fromUtf8(kStyleNames[style_]);

@@ -1,10 +1,12 @@
 #include "meta.h"
 #include "tagedit.h"
+#include <QBuffer>
 #include <QCollator>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -88,7 +90,16 @@ TrackInfo readTrackInfo(const QString &path)
 
 static const QStringList kImageExt = {"jpg", "jpeg", "png", "webp", "bmp"};
 
-QImage readCover(const QString &path)
+static QImage decode(QIODevice *d, int side)
+{
+    QImageReader r(d);
+    r.setAutoTransform(true);
+    if (const QSize s = r.size(); side > 0 && s.isValid() && std::min(s.width(), s.height()) > side)
+        r.setScaledSize(s.scaled(side, side, Qt::KeepAspectRatioByExpanding));
+    return r.read();
+}
+
+QImage readCover(const QString &path, int side)
 {
     QImage img;
     AVFormatContext *fmt = nullptr;
@@ -97,7 +108,12 @@ QImage readCover(const QString &path)
         for (unsigned i = 0; i < fmt->nb_streams && img.isNull(); ++i) {
             AVStream *st = fmt->streams[i];
             if (st->disposition & AV_DISPOSITION_ATTACHED_PIC && st->attached_pic.size > 0)
-                img.loadFromData(st->attached_pic.data, st->attached_pic.size);
+            {
+                QByteArray raw = QByteArray::fromRawData(reinterpret_cast<const char *>(st->attached_pic.data), st->attached_pic.size);
+                QBuffer buf(&raw);
+                buf.open(QIODevice::ReadOnly);
+                img = decode(&buf, side);
+            }
         }
         avformat_close_input(&fmt);
     }
@@ -128,8 +144,10 @@ QImage readCover(const QString &path)
         if (score(a) != score(b)) return score(a) < score(b);
         return a.contains("_Small", Qt::CaseInsensitive) < b.contains("_Small", Qt::CaseInsensitive);   // the large one
     });
-    for (const QString &f : pics)
-        if (img.load(dir.filePath(f))) break;
+    for (const QString &f : pics) {
+        QFile file(dir.filePath(f));
+        if (file.open(QIODevice::ReadOnly) && !(img = decode(&file, side)).isNull()) break;
+    }
     return img;
 }
 

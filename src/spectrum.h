@@ -8,7 +8,6 @@
 #include <QPixmap>
 #include <QTimer>
 #include <QWidget>
-#include <complex>
 #include <vector>
 
 class Engine;
@@ -28,7 +27,12 @@ protected:
     void mousePressEvent(QMouseEvent *) override;
     void contextMenuEvent(QContextMenuEvent *) override;
 
+public:
+    void setExposed(bool on);   // false: the window can't be seen, so nothing is computed
+
 private:
+    void run(bool on);
+    bool exposed_ = true;
     void step();
     void analyse(int rate, int points);
     QRect plotArea() const;
@@ -41,8 +45,19 @@ private:
     QTimer timer_;
     QElapsedTimer clock_;
     std::vector<float> samples_, window_;
-    std::vector<std::complex<float>> fft_, twiddle_;
+    // The FFT of a real signal through one of half the size (even samples as
+    // the real part, odd ones as the imaginary), parts in separate arrays so
+    // the butterflies vectorise; twiddles laid out stage by stage.
+    std::vector<float> re_, im_, twRe_, twIm_, splitRe_, splitIm_, power_;
     std::vector<unsigned> bitrev_;
+    // what each point of the curve covers, worked out once per width and sample rate
+    struct Slice {
+        unsigned k0, k1;   // bins to average; k0 > k1: narrower than a bin, interpolate
+        float fr, tilt;    // position between bin k0 and the next, dB to add
+    };
+    std::vector<Slice> slices_;
+    int sliceRate_ = 0;
+    void buildSlices(int rate, int points);
     std::vector<float> target_, level_, peak_, peakHold_;
     int rate_ = 44100;
     int style_ = Curve;

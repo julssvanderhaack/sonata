@@ -93,6 +93,15 @@ void Library::rescanIfStale()
     if (!roots_.isEmpty() && QDateTime::currentMSecsSinceEpoch() - lastScan_ > 2 * 60 * 1000) rescan();
 }
 
+// A library folder that isn't there, or (`emptyToo`) is an empty directory, as
+// a mount point is without its disk. Asked by hand to look for changes, an
+// empty folder is taken at its word.
+bool Library::rootIsAway(const QString &root, bool emptyToo)
+{
+    const QDir d(root);
+    return !d.exists() || !d.isReadable() || (emptyToo && d.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+}
+
 // A thread walks the folders and compares size and date with the index; only
 // new or changed files are opened, two at a time so playback never notices.
 void Library::rescan(bool report)
@@ -118,6 +127,15 @@ void Library::rescan(bool report)
         int changed = 0;
         QSet<QString> seen;
         for (const QString &root : roots) {
+            if (rootIsAway(root, !report)) {
+                // an unmounted disk: its songs stay in the library until it is back
+                for (const TrackInfo &t : old)
+                    if (t.path.startsWith(root + '/') && !seen.contains(t.path)) {
+                        seen.insert(t.path);
+                        keep << t;
+                    }
+                continue;
+            }
             QDirIterator it(root, QDir::Files, QDirIterator::Subdirectories);
             while (it.hasNext() && !*cancel) {
                 const QFileInfo fi = it.nextFileInfo();
@@ -214,6 +232,11 @@ void Library::setAlbumSort(AlbumSort s)
 void Library::setTracks(QVector<TrackInfo> tracks)
 {
     tracks_ = std::move(tracks);
+    // the same artist, album or genre in a thousand songs is one string, not a thousand
+    QSet<QString> pool;
+    for (TrackInfo &t : tracks_)
+        for (QString *s : {&t.artist, &t.album, &t.albumArtist, &t.genre, &t.date})
+            if (!s->isEmpty()) *s = *pool.insert(*s);
     byPath_.clear();
     byPath_.reserve(tracks_.size());
     for (int i = 0; i < tracks_.size(); ++i) byPath_.insert(tracks_[i].path, i);

@@ -54,6 +54,7 @@ public:
     void setRoots(const QStringList &folders);   // loads the index, then rescans
     void rescan(bool report = false);
     void rescanIfStale();                       // the window came back
+    static bool rootIsAway(const QString &root, bool emptyToo);
     bool scanning() const { return scanning_; }
     void updateInfo(const QVector<TrackInfo> &edited);   // tags edited in Sonata
     void setAlbumSort(AlbumSort s);

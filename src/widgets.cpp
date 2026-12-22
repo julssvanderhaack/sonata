@@ -169,7 +169,7 @@ void CoverView::paintEvent(QPaintEvent *)
     const QRect box((width() - side) / 2, (height() - side) / 2, side, side);
     p.setRenderHint(QPainter::Antialiasing);
     QPainterPath clip;   // rounded like the cards around it
-    const double rad = side < 100 ? Theme::radiusSmall : Theme::radius + 2;
+    const double rad = side < 100 ? t.radiusSmall : t.radius ? t.radius + 2 : 0;
     clip.addRoundedRect(box, rad, rad);
     p.setClipPath(clip);
     if (img_.isNull()) {

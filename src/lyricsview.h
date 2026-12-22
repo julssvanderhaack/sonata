@@ -24,6 +24,8 @@ public:
     void setPlaying(bool playing);
     void setOffset(double s) { offset_ = s; setPosition(now(), dur_); }
     double offset() const { return offset_; }
+    void restyle();              // another font or colours
+    void setExposed(bool on);    // false: the window can't be seen, so it doesn't move
     const Lyrics &lyrics() const { return lyr_; }
 
 signals:
@@ -40,6 +42,8 @@ protected:
     void leaveEvent(QEvent *) override { hoverLine_ = -1; update(); }
 
 private:
+    bool active() const { return exposed_ && isVisible(); }
+    bool exposed_ = true;
     void relayout();
     int lineAt(double y) const;
     double targetScroll() const;

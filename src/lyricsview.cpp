@@ -7,8 +7,10 @@
 
 static QFont lyricFont(int width)
 {
+    const Settings &s = Settings::get();
     QFont f;
-    f.setPixelSize(std::clamp(width / 26, 15, 22));
+    if (!s.font.isEmpty()) f.setFamily(s.font);
+    f.setPixelSize(s.fontSize ? s.fontSize : std::clamp(width / 26, 15, 22));
     return f;
 }
 
@@ -19,7 +21,12 @@ LyricsView::LyricsView(QWidget *parent) : QWidget(parent)
     setAttribute(Qt::WA_OpaquePaintEvent);   // paints its own background: parents stay untouched
     anim_.setDuration(420);
     anim_.setEasingCurve(QEasingCurve::OutCubic);
-    connect(&anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) { setScroll(v.toDouble()); });
+    connect(&anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+        // the end of the glide creeps along a pixel at a time: two at once look
+        // the same and save a third of the repaints
+        const double y = v.toDouble();
+        if (std::abs(y - scroll_) * devicePixelRatioF() >= 2 || anim_.currentTime() >= anim_.duration()) setScroll(y);
+    });
     timer_.setSingleShot(true);
     timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_, &QTimer::timeout, this, &LyricsView::onTimer);
@@ -77,6 +84,28 @@ void LyricsView::resizeEvent(QResizeEvent *)
     relayout();
     anim_.stop();
     scroll_ = targetScroll();
+}
+
+void LyricsView::restyle()
+{
+    relayout();
+    anim_.stop();
+    scroll_ = targetScroll();
+    update();
+}
+
+void LyricsView::setExposed(bool on)
+{
+    if (exposed_ == on) return;
+    exposed_ = on;
+    if (on) setPosition(now(), dur_);
+    else {
+        timer_.stop();
+        if (anim_.state() == QAbstractAnimation::Running) {
+            anim_.stop();
+            scroll_ = targetScroll();
+        }
+    }
 }
 
 void LyricsView::showEvent(QShowEvent *)
@@ -158,7 +187,7 @@ void LyricsView::onTimer()
 void LyricsView::schedule()
 {
     timer_.stop();
-    if (!playing_ || !isVisible() || lyr_.lines.isEmpty()) return;
+    if (!playing_ || !active() || lyr_.lines.isEmpty()) return;
     const double t = now();
     if (lyr_.synced) {
         // wake up exactly when the next line starts
@@ -194,7 +223,7 @@ double LyricsView::targetScroll() const
 void LyricsView::glideTo(double y)
 {
     if (std::abs(y - scroll_) < 0.5) return;
-    if (!isVisible()) {
+    if (!active()) {
         scroll_ = y;
         return;
     }
@@ -209,7 +238,7 @@ void LyricsView::setPosition(double sec, double duration)
     pos_ = sec;
     dur_ = duration;
     since_.start();
-    if (!isVisible()) return;
+    if (!active()) return;
     if (lyr_.synced) {
         const double t = sec + offset_ + 0.15;   // a hair early reads naturally
         int c = -1;

@@ -289,15 +289,15 @@ QVariant Playlist::data(const QModelIndex &idx, int role) const
         break;
     case Qt::FontRole:
         if (idx.column() == ColState) {
-            if (playing) return iconFont(12);
+            if (playing) return iconFont(th.px(12));
             QFont f;
-            f.setPixelSize(10);
+            f.setPixelSize(th.px(10));
             f.setBold(true);
             return f;
         }
         if (playing && idx.column() == ColTitle) {
             QFont f;
-            f.setPixelSize(12);   // the list's font-size in theme.cpp
+            f.setPixelSize(th.px(12));   // the list's font-size in theme.cpp
             f.setBold(true);
             return f;
         }

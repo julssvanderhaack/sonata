@@ -10,11 +10,18 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrlQuery>
 #include <algorithm>
 
-static const char *kUserAgent = "Sonata/1.0 (https://github.com/julssvanderhaack/sonata)";
+static const char *kUserAgent = "Sonata/" SONATA_VERSION " (https://github.com/julssvanderhaack/sonata)";
+
+static QUrl api(const char *what)
+{
+    static const QString base = qEnvironmentVariable("SONATA_LRCLIB", "https://lrclib.net");   // tests
+    return QUrl(base + "/api/" + what);
+}
 
 Lyrics parseLyrics(const QString &text)
 {
@@ -69,6 +76,75 @@ static Lyrics failed()
     return l;
 }
 
+QString lyricsKey(const TrackInfo &t)
+{
+    QString key = t.displayArtist().toLower() + '\n' + t.title.toLower() + '\n' + QString::number(qRound(t.duration));
+    if (t.displayArtist().isEmpty()) key += "\n2";   // chosen with stricter rules than the older entries
+    return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex());
+}
+
+// ─────────────── timing corrections ───────────────
+
+static QString offsetsFile()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/sonata/lyrics-offsets.json";
+}
+
+static QString offsetKey(const TrackInfo &t)
+{
+    // no title: nothing tells the song but its file
+    return t.title.isEmpty() ? QString::fromLatin1(QCryptographicHash::hash(t.path.toUtf8(), QCryptographicHash::Sha1).toHex()) : lyricsKey(t);
+}
+
+static QJsonObject readOffsets()
+{
+    QFile f(offsetsFile());
+    return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+}
+
+double lyricsOffset(const TrackInfo &t) { return readOffsets().value(offsetKey(t)).toDouble(); }
+
+void setLyricsOffset(const TrackInfo &t, double seconds)
+{
+    QJsonObject o = readOffsets();
+    const QString key = offsetKey(t);
+    if (std::abs(seconds) < 0.01) o.remove(key);
+    else o[key] = seconds;
+    writeFileAtomic(offsetsFile(), QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+// ─────────────── choosing among lrclib's results ───────────────
+
+QJsonObject pickLyrics(const QJsonArray &results, const TrackInfo &t)
+{
+    const bool blind = t.displayArtist().isEmpty();
+    if (blind && t.duration <= 0) return {};
+    const QString title = foldText(t.title).simplified();
+    QJsonObject best;
+    double bestScore = 1e9;
+    QString artist;
+    for (const QJsonValue &v : results) {
+        const QJsonObject o = v.toObject();
+        const bool synced = !o.value("syncedLyrics").toString().isEmpty();
+        if (!synced && o.value("plainLyrics").toString().isEmpty() && !o.value("instrumental").toBool()) continue;
+        const double diff = t.duration > 0 ? std::abs(o.value("duration").toDouble() - t.duration) : 0;
+        if (diff > (blind ? 2 : 15)) continue;   // a different version of the song
+        if (blind) {
+            if (foldText(o.value("trackName").toString()).simplified() != title) continue;
+            QString who = foldText(o.value("artistName").toString()).simplified();
+            if (who.startsWith("the ")) who.remove(0, 4);
+            if (!artist.isEmpty() && who != artist) return {};   // two songs could be this one: better none than another's
+            artist = who;
+        }
+        const double score = diff + (synced ? 0 : 30);
+        if (score < bestScore) {
+            bestScore = score;
+            best = o;
+        }
+    }
+    return best;
+}
+
 LyricsFetcher::LyricsFetcher(QObject *parent) : QObject(parent), net_(new QNetworkAccessManager(this))
 {
     net_->setTransferTimeout(12000);
@@ -110,22 +186,17 @@ void LyricsFetcher::request(const TrackInfo &t, quint64 token, bool skipCache)
         return;
     }
     // 3. cache
-    const QByteArray key = (t.displayArtist().toLower() + '\n' + t.title.toLower() + '\n'
-                            + QString::number(qRound(t.duration))).toUtf8();
-    const QString cacheFile = cacheDir("lyrics") + '/' + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".json";
+    const QString cacheFile = cacheDir("lyrics") + '/' + lyricsKey(t) + ".json";
     if (!skipCache) {
         const QJsonObject o = QJsonDocument::fromJson(readFile(cacheFile).toUtf8()).object();
         if (!o.isEmpty()) {
             const bool none = o.value("none").toBool();
             const qint64 age = QDateTime::currentSecsSinceEpoch() - o.value("time").toInteger();
             if (!none || age < 3 * 86400) {
-                if (none && !embedded.isEmpty()) {
-                    emit ready(token, embedded);
-                    return;
-                }
                 Lyrics l = parseLyrics(o.value("synced").toString().isEmpty() ? o.value("plain").toString() : o.value("synced").toString());
                 l.instrumental = o.value("instrumental").toBool();
-                if (!l.isEmpty()) l.source = "lrclib.net";
+                if (!l.synced && !embedded.isEmpty()) l = embedded;   // the file's own, unless there are timings
+                else if (!l.isEmpty()) l.source = "lrclib.net";
                 emit ready(token, l);
                 return;
             }
@@ -136,12 +207,14 @@ void LyricsFetcher::request(const TrackInfo &t, quint64 token, bool skipCache)
         // show the embedded text right away, upgrade if lrclib has timings
         emit ready(token, embedded);
     }
-    fetchOnline(t, token, cacheFile);
+    const bool shown = !embedded.isEmpty();
+    if (t.displayArtist().isEmpty()) search(t, token, cacheFile, shown);   // /api/get refuses a query without artist
+    else fetchOnline(t, token, cacheFile, shown);
 }
 
-void LyricsFetcher::fetchOnline(const TrackInfo &t, quint64 token, const QString &cacheFile, int attempt)
+void LyricsFetcher::fetchOnline(const TrackInfo &t, quint64 token, const QString &cacheFile, bool shown, int attempt)
 {
-    QUrl url("https://lrclib.net/api/get");
+    QUrl url = api("get");
     QUrlQuery q;
     q.addQueryItem("artist_name", t.displayArtist());
     q.addQueryItem("track_name", t.title);
@@ -157,22 +230,22 @@ void LyricsFetcher::fetchOnline(const TrackInfo &t, quint64 token, const QString
         const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
         if (status == 200 && (!o.value("syncedLyrics").toString().isEmpty() || !o.value("plainLyrics").toString().isEmpty()
                               || o.value("instrumental").toBool())) {
-            finish(token, cacheFile, o.value("syncedLyrics").toString(), o.value("plainLyrics").toString(),
+            finish(token, cacheFile, shown, o.value("syncedLyrics").toString(), o.value("plainLyrics").toString(),
                    o.value("instrumental").toBool());
         } else if (r->error() == QNetworkReply::NoError || status == 404) {
-            search(t, token, cacheFile);
+            search(t, token, cacheFile, shown);
         } else if (attempt < 2 && (status >= 500 || r->error() == QNetworkReply::OperationCanceledError)) {
             // lrclib is sometimes briefly overloaded (503): try again shortly
-            QTimer::singleShot(2500 * (attempt + 1), this, [=, this] { fetchOnline(t, token, cacheFile, attempt + 1); });
-        } else {
+            QTimer::singleShot(2500 * (attempt + 1), this, [=, this] { fetchOnline(t, token, cacheFile, shown, attempt + 1); });
+        } else if (!shown) {
             emit ready(token, failed());   // offline: don't cache the miss
         }
     });
 }
 
-void LyricsFetcher::search(const TrackInfo &t, quint64 token, const QString &cacheFile, int attempt)
+void LyricsFetcher::search(const TrackInfo &t, quint64 token, const QString &cacheFile, bool shown, int attempt)
 {
-    QUrl url("https://lrclib.net/api/search");
+    QUrl url = api("search");
     QUrlQuery q;
     q.addQueryItem("track_name", t.title);
     if (!t.displayArtist().isEmpty()) q.addQueryItem("artist_name", t.displayArtist());
@@ -185,42 +258,28 @@ void LyricsFetcher::search(const TrackInfo &t, quint64 token, const QString &cac
         if (r->error() != QNetworkReply::NoError) {
             const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             if (attempt < 2 && (status >= 500 || r->error() == QNetworkReply::OperationCanceledError))
-                QTimer::singleShot(2500 * (attempt + 1), this, [=, this] { search(t, token, cacheFile, attempt + 1); });
-            else emit ready(token, failed());
+                QTimer::singleShot(2500 * (attempt + 1), this, [=, this] { search(t, token, cacheFile, shown, attempt + 1); });
+            else if (!shown) emit ready(token, failed());
             return;
         }
-        const QJsonArray arr = QJsonDocument::fromJson(r->readAll()).array();
-        QJsonObject best;
-        double bestScore = 1e9;
-        for (const QJsonValue &v : arr) {
-            const QJsonObject o = v.toObject();
-            const bool synced = !o.value("syncedLyrics").toString().isEmpty();
-            if (!synced && o.value("plainLyrics").toString().isEmpty() && !o.value("instrumental").toBool()) continue;
-            double diff = t.duration > 0 ? std::abs(o.value("duration").toDouble() - t.duration) : 0;
-            if (diff > 15) continue;                 // a different version of the song
-            const double score = diff + (synced ? 0 : 30);
-            if (score < bestScore) {
-                bestScore = score;
-                best = o;
-            }
-        }
+        const QJsonObject best = pickLyrics(QJsonDocument::fromJson(r->readAll()).array(), t);
         if (best.isEmpty()) {
             QJsonObject none{{"none", true}, {"time", QDateTime::currentSecsSinceEpoch()}};
             writeFileAtomic(cacheFile, QJsonDocument(none).toJson(QJsonDocument::Compact));
-            emit ready(token, {});
+            if (!shown) emit ready(token, {});
             return;
         }
-        finish(token, cacheFile, best.value("syncedLyrics").toString(), best.value("plainLyrics").toString(),
+        finish(token, cacheFile, shown, best.value("syncedLyrics").toString(), best.value("plainLyrics").toString(),
                best.value("instrumental").toBool());
     });
 }
 
-void LyricsFetcher::finish(quint64 token, const QString &cacheFile, const QString &synced, const QString &plain, bool instrumental)
+void LyricsFetcher::finish(quint64 token, const QString &cacheFile, bool shown, const QString &synced, const QString &plain, bool instrumental)
 {
     QJsonObject o{{"synced", synced}, {"plain", plain}, {"instrumental", instrumental}, {"time", QDateTime::currentSecsSinceEpoch()}};
     writeFileAtomic(cacheFile, QJsonDocument(o).toJson(QJsonDocument::Compact));
     Lyrics l = parseLyrics(synced.isEmpty() ? plain : synced);
     l.instrumental = instrumental;
     l.source = "lrclib.net";
-    emit ready(token, l);
+    if (l.synced || !shown) emit ready(token, l);
 }

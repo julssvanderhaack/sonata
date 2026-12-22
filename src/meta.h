@@ -17,7 +17,9 @@ struct TrackInfo {
 };
 
 TrackInfo readTrackInfo(const QString &path);
-QImage readCover(const QString &path);          // embedded picture, else an image in the folder
+// Embedded picture, else an image in the folder. With `side`, a larger one is
+// decoded straight to about that size (its shorter side is never under it).
+QImage readCover(const QString &path, int side = 0);
 bool isAudioFile(const QString &path);
 QStringList expandPaths(const QStringList &paths); // folders → their audio files, sorted
 QString cacheDir(const QString &sub);

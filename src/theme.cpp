@@ -1,8 +1,10 @@
 #include "theme.h"
+#include "themes.h"
 #include <QApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
-#include <QFontDatabase>
+#include <QFontInfo>
 #include <QHash>
 #include <QPalette>
 #include <QRegularExpression>
@@ -38,6 +40,42 @@ static QHash<QString, QString> readColors()
 
 void Theme::load()
 {
+    const Settings &set = Settings::get();
+    classic = QColor();
+    const auto p = set.theme.isEmpty() ? std::nullopt : findTheme(set.theme);
+    if (p) {
+        bg = p->surface;
+        bgDark = p->bg;
+        bgLight = p->raised;
+        fg = fgLight = p->fg;
+        fgDim = p->muted;
+        accent = p->accent;
+        onAccent = p->onAccent;
+        muted = p->border;
+        selection = mixColor(p->raised, p->accent, 0.25);
+        red = p->red;
+        yellow = p->yellow;
+        brightCyan = p->brightCyan;
+        classic = p->classic;
+        dark = !p->light;
+    } else {
+        loadDesktop();   // also if the chosen theme has been uninstalled
+    }
+    radius = set.cornerRadius;
+    radiusSmall = radius * 2 / 3;
+    uiSize = set.uiFontSize;
+
+    if (!iconFont.isEmpty()) return;
+    // asked one by one: listing every installed family is slow with many fonts
+    for (const char *f : {"Symbols Nerd Font", "JetBrainsMono Nerd Font Propo", "FiraCode Nerd Font Propo", "JetBrainsMono Nerd Font"})
+        if (QFontInfo(QFont(QString::fromLatin1(f))).family() == QLatin1String(f)) {
+            iconFont = f;
+            break;
+        }
+}
+
+void Theme::loadDesktop()
+{
     auto c = readColors();
     auto col = [&](const char *k, const QColor &fallback) {
         QColor q(c.value(k));
@@ -58,13 +96,27 @@ void Theme::load()
         fgDim = QColor::fromRgbF((fg.redF() + bg.redF()) / 2, (fg.greenF() + bg.greenF()) / 2, (fg.blueF() + bg.blueF()) / 2);
     }
 
-    const QStringList fams = QFontDatabase::families();
-    for (const char *f : {"Symbols Nerd Font", "JetBrainsMono Nerd Font Propo", "FiraCode Nerd Font Propo", "JetBrainsMono Nerd Font"})
-        if (fams.contains(f)) {
-            iconFont = f;
-            break;
-        }
+    red = col("red", QColor("#f7768e"));
+    yellow = col("yellow", QColor("#e0af68"));
+    brightCyan = col("bright_cyan", col("cyan", QColor("#7dcfff")));
+    // by perceived brightness (a pure yellow is HSL-dark but needs dark text), whichever of bg/fg contrasts more
+    const auto luma = [](const QColor &q) { return 0.299 * q.red() + 0.587 * q.green() + 0.114 * q.blue(); };
+    onAccent = std::abs(luma(accent) - luma(bg)) > std::abs(luma(accent) - luma(fg)) ? bg : fg;
 }
+
+// Desktop platform themes (Omarchy's qtengine) put their own font back on the
+// application, at startup and when the desktop's look changes: undo that.
+class FontKeeper : public QObject {
+public:
+    QFont wanted;
+    explicit FontKeeper(QObject *app) : QObject(app) { app->installEventFilter(this); }
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::ApplicationFontChange && o == qApp && QApplication::font() != wanted)
+            QMetaObject::invokeMethod(this, [this] { if (QApplication::font() != wanted) QApplication::setFont(wanted); }, Qt::QueuedConnection);
+        return false;
+    }
+};
 
 void Theme::apply()
 {
@@ -84,6 +136,13 @@ void Theme::apply()
     pal.setColor(QPalette::Link, accent);
     pal.setColor(QPalette::Accent, accent);
     qApp->setPalette(pal);
+    static const QFont system = QApplication::font();
+    QFont f = system;
+    if (const QString &fam = Settings::get().uiFont; !fam.isEmpty()) f.setFamily(fam);
+    f.setPixelSize(uiSize);
+    static FontKeeper *keeper = new FontKeeper(qApp);
+    keeper->wanted = f;
+    if (f != QApplication::font()) QApplication::setFont(f);
     qApp->setStyleSheet(styleSheet());
 }
 
@@ -91,15 +150,12 @@ QString Theme::styleSheet() const
 {
     auto n = [](const QColor &c) { return c.name(QColor::HexArgb); };
     QColor hover = bgLight.lighter(dark ? 130 : 95);
-    // by perceived brightness (a pure yellow is HSL-dark but needs dark text), whichever of bg/fg contrasts more
-    const auto luma = [](const QColor &c) { return 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue(); };
-    QColor accentText = std::abs(luma(accent) - luma(bg)) > std::abs(luma(accent) - luma(fg)) ? bg : fg;
     QString s = R"(
 QWidget { background: %BG%; color: %FG%; }
 /* the window is the darker shade; list, now playing and transport sit on it as rounded cards */
-QWidget#root, QSplitter#split { background: %BGD%; }
+QWidget#root, QWidget#titlebar, QWidget#titlebar QWidget, QSplitter#split { background: %BGD%; }
 QSplitter#split::handle { background: %BGD%; }
-QFrame[role="card"] { background: %BG%; border: 1px solid %MUTED%; border-radius: %R%px; }
+QFrame[role="card"] { background: %BG%; border: 1px solid %MUTED%; border-radius: %RC%px; }
 QToolTip { background: %BGL%; color: %FG%; border: 1px solid %MUTED%; padding: 4px; }
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
   background: %BGD%; border: 1px solid %MUTED%; border-radius: %R%px; padding: 4px 8px;
@@ -112,6 +168,7 @@ QComboBox QAbstractItemView { background: %BGL%; border: 1px solid %MUTED%; sele
 QPushButton { background: %BGL%; border: 1px solid transparent; border-radius: %RS%px; padding: 5px 12px; }
 QPushButton:hover { background: %HOVER%; }
 QPushButton:pressed { background: %SEL%; }
+QPushButton:disabled { color: %DIM%; background: transparent; border-color: %MUTED%; }
 QPushButton:checked { background: %SEL%; border-color: %ACC%; }
 QPushButton[role="primary"] { background: %ACC%; color: %ACCT%; font-weight: bold; }
 QToolButton { background: transparent; border: none; border-radius: %RS%px; padding: 4px; color: %FG%; }
@@ -122,6 +179,10 @@ QToolButton::menu-indicator { image: none; width: 0; }
 QToolButton[role="text"] { color: %DIM%; padding: 4px 8px; }
 QToolButton[role="text"]:hover { color: %FG%; background: %BGL%; }
 QToolButton[role="text"]:checked { color: %FG%; background: %BGL%; }
+QWidget#titlebar QToolButton[role="segment"] { background: %BGL%; }
+QWidget#titlebar QToolButton[role="segment"]:hover:!checked { background: %HOVER%; }
+QWidget#titlebar QToolButton[role="segment"]:checked { background: %ACC%; }
+QLabel[role="bigicon"] { color: %ACC%; }
 /* the app's name and icon open its menu, as in Luna, Cid and SkyTermX */
 QToolButton[role="logo"] { color: %FG%; font-size: 13px; font-weight: bold; padding: 3px 9px 3px 5px; }
 QToolButton[role="logo"]:hover, QToolButton[role="logo"]:pressed { color: %FG%; background: %HOVER%; }
@@ -169,7 +230,7 @@ QLabel[role="title"] { font-size: 19px; font-weight: bold; }
 QLabel[role="artist"] { color: %ACC%; font-size: 14px; }
 QLabel[role="caption"] { color: %DIM%; font-size: 11px; }
 QLabel[role="eqval"] { color: %DIM%; font-size: 10px; }
-QFrame[role="bar"] { background: %BG%; border: 1px solid %MUTED%; border-radius: %R%px; }
+QFrame[role="bar"] { background: %BG%; border: 1px solid %MUTED%; border-radius: %RC%px; }
 QFrame[role="panel"] { background: transparent; }
 QFrame[role="panel"] QComboBox, QFrame[role="panel"] QLineEdit { background: %BGD%; }
 QSlider::groove:vertical { background: %MUTED%; width: 3px; }
@@ -182,10 +243,13 @@ QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid %MUTED%; bor
 QCheckBox::indicator:checked { background: %ACC%; border-color: %ACC%; }
 )";
     s.replace("%SELA%", n(selectedFill())).replace("%HOVERA%", n(hoverFill()));
-    s.replace("%RS%", QString::number(radiusSmall)).replace("%R%", QString::number(radius));
+    // Qt drops the rounding altogether when it is more than half the height of a
+    // control, so only the cards take the larger ones
+    s.replace("%RS%", QString::number(std::min(radiusSmall, 8))).replace("%RC%", QString::number(radius));
+    s.replace("%R%", QString::number(std::min(radius, 10)));
     s.replace("%BGD%", n(bgDark)).replace("%BGL%", n(bgLight)).replace("%BG%", n(bg));
     s.replace("%FG%", n(fg)).replace("%DIM%", n(fgDim)).replace("%MUTED%", n(muted));
-    s.replace("%SEL%", n(selection)).replace("%ACCT%", n(accentText));
+    s.replace("%SEL%", n(selection)).replace("%ACCT%", n(onAccent));
     s.replace("%ACC%", n(accent)).replace("%HOVER%", n(hover));
     // the combo arrow has to be an image; draw one in the theme colour
     const QString arrow = QDir::tempPath() + "/sonata-arrow.svg";
@@ -194,5 +258,17 @@ QCheckBox::indicator:checked { background: %ACC%; border-color: %ACC%; }
         af.write(QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M1 3 L5 7 L9 3' fill='none' stroke='%1' stroke-width='1.6'/></svg>")
                      .arg(fgDim.name()).toUtf8());
     s.replace("%ARROW%", arrow);
+    if (uiSize != Settings::kUiSize) {   // every font size follows the one chosen
+        static const QRegularExpression size("font-size: (\\d+)px");
+        QString out;
+        qsizetype from = 0;
+        for (auto it = size.globalMatch(s); it.hasNext();) {
+            const auto m = it.next();
+            out += QStringView(s).mid(from, m.capturedStart() - from);
+            out += QString("font-size: %1px").arg(px(m.captured(1).toInt()));
+            from = m.capturedEnd();
+        }
+        s = out + s.mid(from);
+    }
     return s;
 }
