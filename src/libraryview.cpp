@@ -78,7 +78,7 @@ public:
                 img.load(jpg.filePath());
             } else if (!(none.exists() && none.lastModified() >= src.lastModified())) {
                 for (const QString &p : paths)
-                    if (!(img = readCover(p)).isNull()) break;
+                    if (!(img = readCover(p, px)).isNull()) break;
                 if (!img.isNull()) {
                     img = img.scaled(px, px, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
                     img = img.copy((img.width() - px) / 2, (img.height() - px) / 2, px, px);
@@ -117,7 +117,7 @@ static void paintCover(QPainter *p, const QRect &r, const QString &track, bool r
     p->setRenderHint(QPainter::SmoothPixmapTransform);
     QPainterPath clip;
     if (round) clip.addEllipse(r);
-    else clip.addRoundedRect(r, Theme::radius, Theme::radius);
+    else clip.addRoundedRect(r, t.radius, t.radius);
     p->setClipPath(clip, Qt::IntersectClip);
     if (pix.isNull()) {
         p->fillRect(r, t.bgLight);
@@ -198,20 +198,20 @@ public:
             p->setRenderHint(QPainter::Antialiasing);
             p->setPen(Qt::NoPen);
             p->setBrush(o.state & QStyle::State_Selected ? t.selectedFill() : t.hoverFill());
-            p->drawRoundedRect(QRectF(o.rect).adjusted(2, 2, -2, -1), Theme::radius, Theme::radius);
+            p->drawRoundedRect(QRectF(o.rect).adjusted(2, 2, -2, -1), t.radius, t.radius);
             p->restore();
         }
         const QRect r = o.rect.adjusted(8, 8, -8, -6);
         const int side = r.width();
         paintCover(p, QRect(r.x(), r.y(), side, side), i.data(GroupModel::CoverRole).toString(), false);
         QFont f = o.font;
-        f.setPixelSize(12);
+        f.setPixelSize(t.px(12));
         f.setBold(true);
         p->setFont(f);
         p->setPen(t.fg);
         const QRect title(r.x(), r.y() + side + 5, side, QFontMetrics(f).height());
         p->drawText(title, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(f).elidedText(i.data().toString(), Qt::ElideRight, side));
-        f.setPixelSize(11);
+        f.setPixelSize(t.px(11));
         f.setBold(false);
         p->setFont(f);
         p->setPen(t.fgDim);
@@ -227,7 +227,7 @@ private:
 class RowDelegate : public QStyledItemDelegate {
 public:
     RowDelegate(const QString &glyph, QObject *parent) : QStyledItemDelegate(parent), glyph_(glyph) {}
-    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {200, 48}; }
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {200, Theme::get().px(48)}; }
     void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
     {
         const Theme &t = Theme::get();
@@ -236,22 +236,23 @@ public:
             p->setRenderHint(QPainter::Antialiasing);
             p->setPen(Qt::NoPen);
             p->setBrush(o.state & QStyle::State_Selected ? t.selectedFill() : t.hoverFill());
-            p->drawRoundedRect(QRectF(o.rect).adjusted(3, 1, -3, -1), Theme::radius, Theme::radius);
+            p->drawRoundedRect(QRectF(o.rect).adjusted(3, 1, -3, -1), t.radius, t.radius);
             p->restore();
         }
-        const QRect thumb(o.rect.x() + 12, o.rect.y() + 6, 36, 36);
+        const int side = o.rect.height() - 12;
+        const QRect thumb(o.rect.x() + 12, o.rect.y() + 6, side, side);
         paintCover(p, thumb, i.data(GroupModel::CoverRole).toString(), true, glyph_);
         const int x = thumb.right() + 12, w = o.rect.right() - x - 10;
         QFont f = o.font;
-        f.setPixelSize(13);
+        f.setPixelSize(t.px(13));
         p->setFont(f);
         p->setPen(t.fg);
-        p->drawText(QRect(x, o.rect.y() + 6, w, 20), Qt::AlignLeft | Qt::AlignVCenter,
+        p->drawText(QRect(x, o.rect.y() + t.px(6), w, t.px(20)), Qt::AlignLeft | Qt::AlignVCenter,
                     QFontMetrics(f).elidedText(i.data().toString(), Qt::ElideRight, w));
-        f.setPixelSize(11);
+        f.setPixelSize(t.px(11));
         p->setFont(f);
         p->setPen(t.fgDim);
-        p->drawText(QRect(x, o.rect.y() + 25, w, 16), Qt::AlignLeft | Qt::AlignVCenter,
+        p->drawText(QRect(x, o.rect.y() + t.px(25), w, t.px(16)), Qt::AlignLeft | Qt::AlignVCenter,
                     QFontMetrics(f).elidedText(i.data(GroupModel::SubtitleRole).toString(), Qt::ElideRight, w));
     }
 
@@ -279,11 +280,17 @@ public:
 protected:
     void resizeEvent(QResizeEvent *e) override
     {
+        layoutCells();
+        QListView::resizeEvent(e);
+    }
+
+public:
+    void layoutCells()
+    {
         const int w = viewport()->width() - 4;   // QListView wants a little slack to fit the last column
         const int cols = std::max(1, w / 150);
         const int cell = w / cols;
-        setGridSize(QSize(cell, cell - 16 + 52));   // square cover + two lines of text
-        QListView::resizeEvent(e);
+        setGridSize(QSize(cell, cell + Theme::get().px(36)));   // square cover + two lines of text
     }
 };
 
@@ -302,7 +309,6 @@ public:
         setWordWrap(false);
         setTextElideMode(Qt::ElideRight);
         verticalHeader()->hide();
-        verticalHeader()->setDefaultSectionSize(23);
         verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         horizontalHeader()->setHighlightSections(false);
         horizontalHeader()->setMinimumSectionSize(20);
@@ -317,9 +323,11 @@ public:
     {
         auto *hh = horizontalHeader();
         if (hh->count() < Playlist::ColCount) return;
-        hh->resizeSection(Playlist::ColState, 24);
-        hh->resizeSection(Playlist::ColNo, 38);
-        hh->resizeSection(Playlist::ColTime, 78);
+        const Theme &t = Theme::get();
+        verticalHeader()->setDefaultSectionSize(t.px(23));
+        hh->resizeSection(Playlist::ColState, t.px(24));
+        hh->resizeSection(Playlist::ColNo, t.px(38));
+        hh->resizeSection(Playlist::ColTime, t.px(78));
         for (int c : {Playlist::ColState, Playlist::ColNo, Playlist::ColTime}) hh->setSectionResizeMode(c, QHeaderView::Fixed);
         hh->setSectionResizeMode(Playlist::ColTitle, QHeaderView::Stretch);
         hh->setStretchLastSection(false);
@@ -450,7 +458,7 @@ LibraryView::LibraryView(Library *lib, QWidget *parent) : QWidget(parent), lib_(
         auto *icon = new QLabel(Glyph::Album);
         icon->setFont(iconFont(56));
         icon->setAlignment(Qt::AlignCenter);
-        icon->setStyleSheet(QString("color: %1;").arg(Theme::get().accent.name()));
+        icon->setProperty("role", "bigicon");
         auto *msg = new QLabel;
         msg->setObjectName("emptyMsg");
         msg->setAlignment(Qt::AlignCenter);
@@ -1040,6 +1048,15 @@ void LibraryView::resizeEvent(QResizeEvent *e)
         b->setToolTip(icons ? name : QString());
         b->setStyleSheet(icons ? QString("font-family: '%1'; font-size: 16px; padding: 2px 5px;").arg(Theme::get().iconFont) : QString());
     }
+}
+
+// New font sizes: rows, columns and album cells are measured again.
+void LibraryView::restyle()
+{
+    songsTable_->layoutColumns();
+    detailTable_->layoutColumns();
+    static_cast<AlbumGrid *>(albumsView_)->layoutCells();
+    for (QListView *v : {albumsView_, artistsView_, genresView_}) v->doItemsLayout();
 }
 
 bool LibraryView::eventFilter(QObject *o, QEvent *e)

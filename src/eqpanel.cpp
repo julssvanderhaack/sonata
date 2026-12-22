@@ -54,7 +54,7 @@ void EqCurve::paintEvent(QPaintEvent *)
     p.setPen(QPen(t.accent, 2));
     p.drawPath(path);
     QFont f = font();
-    f.setPixelSize(10);
+    f.setPixelSize(t.px(10));
     p.setFont(f);
     p.setPen(t.fgDim);
     if (s_.autoPreamp) {

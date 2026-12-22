@@ -14,10 +14,14 @@ junto al escritorio [Omarchy](https://omarchy.org), cuyos colores sigue.
 
 ![La biblioteca por álbumes y el espectro en espejo](docs/capturas/biblioteca.png)
 
+| Otro tema, otra tipografía y otros botones | Ajustes |
+|---|---|
+| ![Sonata con el tema Catppuccin Latte y los botones de macOS a la izquierda](docs/capturas/tema-claro.png) | ![Ajustes: tema, tipografías, esquinas y botones de la ventana](docs/capturas/ajustes.png) |
+
 <img src="docs/capturas/media-pantalla.png" alt="A media pantalla: lista arriba y reproducción debajo" width="420">
 
 *A media pantalla, la lista queda arriba y la reproducción debajo. Las canciones, carátulas y
-letras de las capturas son inventadas, y el tema es Cobalt2 de Omarchy.*
+letras de las capturas son inventadas, y el tema es Cobalt2 de Omarchy (Catppuccin Latte en la clara).*
 
 ## Qué hace
 
@@ -28,7 +32,7 @@ letras de las capturas son inventadas, y el tema es Cobalt2 de Omarchy.*
 - **Letras**: busca un `.lrc` junto al archivo, la letra incrustada en las etiquetas
   o la descarga de [lrclib.net](https://lrclib.net). Las sincronizadas resaltan la
   línea que suena y se puede pulsar una línea para saltar a ella; ±0,5 s para
-  ajustar el desfase.
+  ajustar el desfase, que se recuerda para cada canción.
 - **Editar etiquetas** (título, artista, álbum, artista del álbum, género, año,
   pista y disco) para corregir canciones mal etiquetadas: clic derecho en la lista
   o en el título de lo que suena, o Ctrl + I. Se guardan en el propio archivo con
@@ -61,8 +65,14 @@ letras de las capturas son inventadas, y el tema es Cobalt2 de Omarchy.*
   barras de estado).
 - Una sola instancia: abrir canciones desde el explorador de archivos las añade a la
   ventana que ya está abierta.
-- Colores del tema de Omarchy (`~/.local/state/omarchy/current/theme/colors.toml`),
-  que cambian al momento al cambiar de tema; sin Omarchy usa un tema oscuro propio.
+- **Ajustes** (Ctrl + , o el menú del logo), aplicados al momento: tema (los 56 de
+  Cid y los de Omarchy instalados), tipografía y tamaño de la interfaz y de las
+  letras, redondeo de las esquinas, y estilo y posición de los botones de la ventana
+  (GNOME, GNOME en caja, KDE, macOS, Windows, Windows clásico, Windows XP, Cid u
+  Omarchy; a la derecha, a la izquierda u ocultos).
+- Si no se elige tema, sigue los colores del de Omarchy
+  (`~/.local/state/omarchy/current/theme/colors.toml`) y cambia con él; sin Omarchy
+  usa un tema oscuro propio.
 - Interfaz en español.
 
 ## Instalar desde el zip
@@ -75,8 +85,8 @@ distribución basada en Arch al día (Arch, Omarchy, EndeavourOS, CachyOS…):
 
 ```sh
 sudo pacman -S --needed qt6-base ffmpeg taglib pipewire
-unzip sonata-1.2.1-linux-x86_64.zip
-cd sonata-1.2.1-linux-x86_64
+unzip sonata-1.3.0-linux-x86_64.zip
+cd sonata-1.3.0-linux-x86_64
 ./install.sh            # en ~/.local (sin sudo)
 # sudo ./install.sh --system   # para todos los usuarios, en /usr/local
 ```
@@ -106,6 +116,9 @@ cmake --build build -j"$(nproc)"
 cmake --install build --prefix ~/.local
 ```
 
+Los tests se compilan con `-DSONATA_TESTS=ON` y se pasan con
+`QT_QPA_PLATFORM=offscreen build/sonata-tests`.
+
 Por defecto se optimiza para el procesador de la máquina que compila
 (`-march=native`); `-DSONATA_NATIVE=OFF` genera un ejecutable para cualquier x86-64.
 
@@ -124,12 +137,15 @@ Por defecto se optimiza para el procesador de la máquina que compila
 | Ctrl + T / Ctrl + W | Nueva lista / cerrar lista |
 | Ctrl + L / E / G | Letra / ecualizador / espectro |
 | Ctrl + K | Mostrar u ocultar letra, ecualizador y espectro |
+| Ctrl + , | Ajustes |
 | Ctrl + I | Editar etiquetas (de las seleccionadas o de la que suena) |
 
 ## Dónde guarda las cosas
 
 - Listas: `~/.local/share/sonata/playlists/`
 - Estado (volumen, ecualizador, posición): `~/.local/state/sonata/state.json`
+- Ajustes: `~/.config/sonata/settings.json`
+- Ajuste de ±0,5 s de cada letra: `~/.local/share/sonata/lyrics-offsets.json`
 - Letras, carátulas e índice de la biblioteca: `~/.cache/sonata/`
 - Correcciones de etiquetas guardadas solo en Sonata: `~/.local/share/sonata/tags.json`
 

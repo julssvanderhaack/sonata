@@ -8,6 +8,7 @@
 #pragma once
 #include "eq.h"
 #include "ring.h"
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -54,8 +55,12 @@ public:
     }
     void setReplayGain(ReplayGain mode);
     // spectrum view: latest n mono frames as they reach the speaker; returns the sample rate
-    void setScopeEnabled(bool on) { dsp_.scope().setEnabled(on); }
+    // (while it is on, PipeWire is asked for shorter buffers so the picture moves smoothly)
+    void setScopeEnabled(bool on);
     int scopeSnapshot(float *out, size_t n) const;
+
+    // Nobody can see the window: `tick` stops, only the changes of song are followed.
+    void setWatched(bool on);
 
 signals:
     void trackStarted(quint64 token);
@@ -86,6 +91,8 @@ private:
     void handle(const Command &c);
     bool openTrack(const QString &path, quint64 token, double startSec, bool flush);
     void pollAudible();
+    void schedulePoll();
+    void wakePoll();      // from the decoder thread: the plan changed
     void setState(State s);
 
     Ring ring_;
@@ -100,7 +107,7 @@ private:
     std::thread thread_;
     std::mutex mx_;
     std::condition_variable cv_;
-    bool quit_ = false;
+    bool quit_ = false, held_ = false;   // held_: paused, so a full ring stays full
     Command cmd_;
     QString nextPath_;
     quint64 nextToken_ = 0;
@@ -113,6 +120,8 @@ private:
     std::atomic<ReplayGain> rgMode_{ReplayGain::Off};
     State state_ = Stopped;
     quint64 audible_ = 0;
-    int drainTicks_ = 0;
+    QElapsedTimer drained_, asked_;
+    quint64 wanted_ = 0;         // token play() is waiting to hear
+    bool watched_ = true;
     float volume_ = 1;
 };

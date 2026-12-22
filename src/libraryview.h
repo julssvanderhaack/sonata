@@ -43,6 +43,7 @@ public:
     Playlist *restore(const QString &desc);         // …and to build it again at start-up
     bool reveal(Playlist *pl, const QString &path); // show the page a context belongs to, at that song
     void focusSearch();
+    void restyle();
     Section section() const { return section_; }
     void setSection(Section s);
     Q_INVOKABLE void openPage(const QString &desc) { open(desc); }   // tests (SONATA_LIBOPEN)

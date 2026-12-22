@@ -353,11 +353,30 @@ public:
     // Samples (frames × channels) handed to PipeWire, or held by the limiter, but not yet heard.
     uint64_t pendingSamples() const { return pending_.load(std::memory_order_relaxed); }
 
+    // Short buffers (~23 ms) only while the spectrum is on screen.
+    void setLowLatency(bool on)
+    {
+        pw_thread_loop_lock(loop_);
+        if (lowLatency_ != on) {
+            lowLatency_ = on;
+            if (stream_) {
+                const QByteArray lat = latency();
+                const spa_dict_item item = SPA_DICT_ITEM_INIT(PW_KEY_NODE_LATENCY, lat.constData());
+                const spa_dict dict = SPA_DICT_INIT(&item, 1);
+                pw_stream_update_properties(stream_, &dict);
+            }
+        }
+        pw_thread_loop_unlock(loop_);
+    }
+
 private:
+    // ~46 ms buffers: still imperceptible for pause/seek/EQ, and half the
+    // wakeups of the usual 1024 frames, for us and for PipeWire itself.
+    QByteArray latency() const { return QByteArray(lowLatency_ ? "1024/" : "2048/") + QByteArray::number(rate_.load()); }
+
     void createStream()   // loop locked
     {
-        // ~23 ms quanta: imperceptible for pause/seek/EQ, few wakeups.
-        const QByteArray lat = QByteArray::number(1024) + "/" + QByteArray::number(rate_.load());
+        const QByteArray lat = latency();
         const QByteArray nodeRate = "1/" + QByteArray::number(rate_.load());
         pw_properties *props = pw_properties_new(
             PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Music",
@@ -448,7 +467,7 @@ private:
     pw_stream *stream_ = nullptr;
     std::atomic<int> rate_{0}, ch_{0};
     std::array<uint32_t, kMaxChannels> pos_{};
-    bool active_ = false, closing_ = false;
+    bool active_ = false, closing_ = false, lowLatency_ = false;
     std::atomic<uint64_t> pending_{0};
 };
 
@@ -467,14 +486,14 @@ Engine::Engine(QObject *parent) : QObject(parent), ring_(1u << 18)
     out_ = std::make_unique<Output>(ring_, dsp_, [this] {
         QMetaObject::invokeMethod(this, [this] { if (!reconnect_.isActive()) reconnect_.start(); }, Qt::QueuedConnection);
     });
-    poll_.setInterval(250);   // seek bar and clock; the lyrics extrapolate between ticks
+    poll_.setSingleShot(true);   // armed for the next thing worth waking up for: see schedulePoll()
     connect(&poll_, &QTimer::timeout, this, &Engine::pollAudible);
     reconnect_.setSingleShot(true);
     reconnect_.setInterval(500);
     connect(&reconnect_, &QTimer::timeout, this, [this] { out_->reopen(); });
     // the stream stops only once the fade-out has played
     idle_.setSingleShot(true);
-    idle_.setInterval(120);
+    idle_.setInterval(220);
     connect(&idle_, &QTimer::timeout, this, [this] {
         if (state_ != Playing) out_->setActive(false);
     });
@@ -497,14 +516,18 @@ void Engine::play(const QString &path, quint64 token, double startSec, bool paus
     {
         std::lock_guard lk(mx_);
         cmd_ = {Command::Play, path, token, startSec};
+        held_ = paused;
     }
     cv_.notify_all();
     eofAll_ = false;
-    drainTicks_ = 0;
+    drained_.invalidate();
+    wanted_ = token;
+    asked_.start();
     idle_.stop();
     dsp_.setPaused(paused);
     out_->setActive(!paused);
     setState(paused ? Paused : Playing);
+    schedulePoll();
 }
 
 void Engine::setNext(const QString &path, quint64 token)
@@ -520,6 +543,11 @@ void Engine::setNext(const QString &path, quint64 token)
 void Engine::setPaused(bool paused)
 {
     if (state_ == Stopped) return;
+    {
+        std::lock_guard lk(mx_);
+        held_ = paused;
+    }
+    cv_.notify_all();
     dsp_.setPaused(paused);
     if (paused) idle_.start();
     else {
@@ -567,8 +595,9 @@ void Engine::seek(double sec)
     }
     cv_.notify_all();
     eofAll_ = false;
-    drainTicks_ = 0;
+    drained_.invalidate();
     emit seeked(sec);
+    schedulePoll();
 }
 
 void Engine::setVolume(float v)
@@ -581,7 +610,7 @@ void Engine::setState(State s)
 {
     if (s == state_) return;
     state_ = s;
-    if (s == Playing) poll_.start();   // nothing moves while paused
+    if (s == Playing) poll_.start(0);   // nothing moves while paused
     else poll_.stop();
     emit stateChanged(s);
 }
@@ -619,7 +648,25 @@ QString Engine::formatInfo() const
     return {};
 }
 
-// Main thread, every 250 ms while playing: which segment is the speaker on?
+void Engine::setScopeEnabled(bool on)
+{
+    dsp_.scope().setEnabled(on);
+    out_->setLowLatency(on);
+}
+
+void Engine::setWatched(bool on)
+{
+    if (watched_ == on) return;
+    watched_ = on;
+    if (state_ == Playing) pollAudible();
+}
+
+void Engine::wakePoll()
+{
+    QMetaObject::invokeMethod(this, [this] { if (state_ == Playing) pollAudible(); }, Qt::QueuedConnection);
+}
+
+// Main thread: which segment is the speaker on?
 void Engine::pollAudible()
 {
     const uint64_t r = ring_.readIndex();
@@ -637,16 +684,48 @@ void Engine::pollAudible()
         audible_ = tok;
         emit trackStarted(tok);
     }
-    if (state_ == Playing) emit tick(position());
+    if (state_ == Playing && watched_) emit tick(position());
 
     if (eofAll_ && ring_.filled() == 0 && state_ == Playing) {
         // let PipeWire play out what it already has
-        if (++drainTicks_ * poll_.interval() > 1000.0 * pend / std::max(1, out_->rate() * out_->channels()) + 100) {
-            drainTicks_ = 0;
+        if (!drained_.isValid()) drained_.start();
+        else if (drained_.elapsed() > 1000.0 * pend / std::max(1, out_->rate() * out_->channels()) + 100) {
+            drained_.invalidate();
             stop();
             emit finished();
         }
+    } else {
+        drained_.invalidate();
     }
+    schedulePoll();
+}
+
+// One wakeup per second, just as the clock on screen changes (none while
+// nobody sees it), plus one when the next song starts or the last one ends.
+void Engine::schedulePoll()
+{
+    if (state_ != Playing) {
+        poll_.stop();
+        return;
+    }
+    double ms = 30000;
+    if (audible_ != wanted_ && asked_.isValid() && asked_.elapsed() < 3000) {
+        ms = 30;   // a song just asked for: show it as soon as it sounds
+    } else {
+        asked_.invalidate();
+        if (watched_) {
+            const double pos = position();
+            ms = (std::floor(pos) + 1 - pos) * 1000 + 5;
+        }
+        const double perMs = std::max(1, out_->rate() * out_->channels()) / 1000.0;
+        const uint64_t r = ring_.readIndex(), pend = out_->pendingSamples();
+        {
+            std::lock_guard sl(segMx_);
+            if (segs_.size() > 1) ms = std::min(ms, (double(segs_[1].start) + double(pend) - double(r)) / perMs + 5);
+        }
+        if (eofAll_) ms = std::min(ms, ring_.filled() ? double(ring_.filled()) / perMs + 5 : 60.0);
+    }
+    poll_.start(int(std::clamp(ms, 20.0, 30000.0)));
 }
 
 // ─────────────── decoder thread ───────────────
@@ -678,8 +757,11 @@ bool Engine::openTrack(const QString &path, quint64 token, double startSec, bool
         segs_ = {seg};
     } else if (sameFmt) {                          // gapless
         seg.start = ring_.writeIndex();
-        std::lock_guard sl(segMx_);
-        segs_.push_back(seg);
+        {
+            std::lock_guard sl(segMx_);
+            segs_.push_back(seg);
+        }
+        wakePoll();
     } else {                                       // wait for the ring to drain first
         fmtSwitchPending_ = true;
         fmtSwitchSeg_ = seg;
@@ -738,6 +820,11 @@ void Engine::handle(const Command &c)
 void Engine::run()
 {
     std::unique_lock lk(mx_);
+    // nothing to do until some of the ring has been played; while paused, until told otherwise
+    auto nap = [&](std::chrono::milliseconds ms) {
+        if (held_) cv_.wait(lk);
+        else cv_.wait_for(lk, ms);
+    };
     while (!quit_) {
         if (cmd_.kind != Command::None) {
             Command c = cmd_;
@@ -758,7 +845,9 @@ void Engine::run()
         if (fmtSwitchPending_) {
             if (ring_.filled() == 0) {
                 lk.unlock();
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));   // let PipeWire play the tail
+                // let PipeWire play the tail
+                const double tail = 1000.0 * out_->pendingSamples() / std::max(1, out_->rate() * out_->channels());
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(int(tail) + 60, 120, 400)));
                 dsp_.setFormat(fmtSwitchSeg_.rate, fmtSwitchSeg_.channels);
                 out_->open(fmtSwitchSeg_.rate, fmtSwitchSeg_.channels, fmtSwitchSeg_.positions);
                 fmtSwitchSeg_.start = ring_.flush();
@@ -767,9 +856,10 @@ void Engine::run()
                     segs_.push_back(fmtSwitchSeg_);
                 }
                 fmtSwitchPending_ = false;
+                wakePoll();
                 lk.lock();
             } else {
-                cv_.wait_for(lk, std::chrono::milliseconds(40));
+                nap(std::chrono::milliseconds(40));
             }
             continue;
         }
@@ -777,7 +867,7 @@ void Engine::run()
         if (pendOff_ < pend_.size()) {
             pendOff_ += ring_.write(pend_.data() + pendOff_, pend_.size() - pendOff_);
             if (pendOff_ < pend_.size()) {
-                cv_.wait_for(lk, napMs);
+                nap(napMs);
                 continue;
             }
             pend_.clear();
@@ -787,6 +877,7 @@ void Engine::run()
         if (dec_->eof) {
             if (nextPath_.isEmpty()) {
                 eofAll_ = true;
+                wakePoll();
                 cv_.wait(lk);
                 continue;
             }
@@ -801,7 +892,7 @@ void Engine::run()
         }
 
         if (ring_.space() < ring_.capacity() / 4) {
-            cv_.wait_for(lk, napMs);
+            nap(napMs);
             continue;
         }
         lk.unlock();

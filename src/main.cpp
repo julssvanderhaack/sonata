@@ -165,6 +165,7 @@ int main(int argc, char **argv)
     QGuiApplication::setDesktopFileName("sonata");
     QApplication::setWindowIcon(QIcon::fromTheme("sonata", QIcon(":/sonata.svg")));
     app.setStyle(QStyleFactory::create("Fusion"));
+    Settings::get().load();
     Theme::get().load();
     Theme::get().apply();
 
@@ -213,6 +214,14 @@ int main(int argc, char **argv)
         QTimer::singleShot(1500, &w, [&w] { w.findChild<LibraryView *>()->openPage(qEnvironmentVariable("SONATA_LIBOPEN")); });
     if (qEnvironmentVariableIsSet("SONATA_SPECSTYLE"))   // tests: spectrum style by number
         QTimer::singleShot(1500, &w, [&w] { w.findChild<SpectrumView *>()->setStyle(qEnvironmentVariableIntValue("SONATA_SPECSTYLE")); });
+    if (qEnvironmentVariableIsSet("SONATA_SETTINGS"))   // tests: the settings dialog, saved to that file
+        QTimer::singleShot(1200, &w, [&w] {
+            QMetaObject::invokeMethod(&w, "openSettings");
+            QTimer::singleShot(700, &w, [&w] {
+                for (QWidget *d : QApplication::topLevelWidgets())
+                    if (d->inherits("SettingsDialog")) d->grab().save(qEnvironmentVariable("SONATA_SETTINGS"));
+            });
+        });
     if (qEnvironmentVariableIsSet("SONATA_SEEK"))   // tests
         QTimer::singleShot(1500, &w, [&w] { w.seekTo(qEnvironmentVariable("SONATA_SEEK").toDouble()); });
     const int rc = app.exec();

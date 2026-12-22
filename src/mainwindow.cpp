@@ -4,10 +4,13 @@
 #include "libraryview.h"
 #include "lyricsview.h"
 #include "playlist.h"
+#include "settings.h"
+#include "settingsdialog.h"
 #include "spectrum.h"
 #include "tagedit.h"
 #include "theme.h"
 #include "widgets.h"
+#include "winbuttons.h"
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
@@ -41,6 +44,7 @@
 #include <QScrollBar>
 #include <QTextLayout>
 #include <QWheelEvent>
+#include <QWindow>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -50,6 +54,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 static QString dataDir(const QString &sub = {})
 {
@@ -80,6 +87,7 @@ static constexpr int kGap = 6;   // around and between the cards
 MainWindow::MainWindow()
 {
     setWindowTitle("Sonata");
+    setWindowFlag(Qt::FramelessWindowHint);   // our own top bar has the buttons and moves the window
     setAcceptDrops(true);
     setMinimumSize(420, 360);
     resize(1100, 720);
@@ -90,9 +98,14 @@ MainWindow::MainWindow()
     // a gap between them: the look of Luna, Cid and SkyTermX.
     auto *central = new QWidget;
     central->setObjectName("root");
-    auto *v = new QVBoxLayout(central);
-    v->setContentsMargins(kGap, kGap, kGap, kGap);
+    auto *outer = new QVBoxLayout(central);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    outer->addWidget(buildTitleBar());
+    auto *v = new QVBoxLayout;
+    v->setContentsMargins(kGap, 0, kGap, kGap);
     v->setSpacing(kGap);
+    outer->addLayout(v, 1);
     split_ = new QSplitter(Qt::Horizontal);
     split_->setObjectName("split");
     split_->setHandleWidth(kGap);
@@ -106,6 +119,7 @@ MainWindow::MainWindow()
     v->addWidget(split_, 1);
     v->addWidget(buildTransport());
     setCentralWidget(central);
+    new EdgeGrips(this);
 
     sleepTimer_ = new QTimer(this);
     sleepTimer_->setSingleShot(true);
@@ -196,14 +210,14 @@ MainWindow::MainWindow()
     connect(fetcher_, &LyricsFetcher::searching, this, [this](quint64 tok) {
         if (tok != lyricsToken_) return;
         lyrics_->setStatus("Buscando la letra…");
-        lyricsSource_->setText("buscando…");
+        setLyricsCaption("buscando…");
     });
     connect(fetcher_, &LyricsFetcher::ready, this, [this](quint64 tok, const Lyrics &l) {
         if (tok != lyricsToken_) return;
         lyrics_->setLyrics(l);
         lyrics_->setStatus(l.networkError ? "No se ha podido consultar lrclib.net.\nPulsa «Buscar otra vez» en un rato."
                                           : "No se ha encontrado la letra de esta canción");
-        lyricsSource_->setText(l.isEmpty() ? QString() : l.source + (l.synced ? "" : " · sin sincronizar"));
+        showLyricsCaption();
         lyrics_->setPosition(engine_->position(), engine_->duration());
     });
 
@@ -248,6 +262,7 @@ MainWindow::MainWindow()
         else editTags(pl, rows);
     });
     sc(Qt::CTRL | Qt::Key_Q, [this] { close(); });
+    sc(Qt::CTRL | Qt::Key_Comma, [this] { openSettings(); });
 
     // live theme switching
     auto *watch = new QFileSystemWatcher(this);
@@ -262,11 +277,12 @@ MainWindow::MainWindow()
     themeTimer->setInterval(400);
     connect(themeTimer, &QTimer::timeout, this, [this, rewatch] {
         rewatch();
-        reloadTheme();
+        if (Settings::get().theme.isEmpty()) reloadTheme();   // a theme of our own doesn't follow the desktop
     });
     connect(watch, &QFileSystemWatcher::fileChanged, themeTimer, qOverload<>(&QTimer::start));
     connect(watch, &QFileSystemWatcher::directoryChanged, themeTimer, qOverload<>(&QTimer::start));
 
+    applyAppearance();
     loadState();
     lastRefresh_ = QDateTime::currentMSecsSinceEpoch();   // loading the lists already checks them
 }
@@ -323,7 +339,6 @@ QWidget *MainWindow::buildPlaylistPane()
     table_->setWordWrap(false);
     table_->setTextElideMode(Qt::ElideRight);
     table_->verticalHeader()->hide();
-    table_->verticalHeader()->setDefaultSectionSize(23);
     table_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     table_->horizontalHeader()->setHighlightSections(false);
     table_->horizontalHeader()->setSectionsClickable(true);
@@ -529,14 +544,15 @@ QWidget *MainWindow::buildNowPane()
     // forces the window wider than its tile
     lyricsMore_ = mkSmall("⋯", "Ajustar la letra");
     auto *moreMenu = new QMenu(lyricsMore_);
-    moreMenu->addAction("Adelantar la letra 0,5 s", this, [this] { lyrics_->setOffset(lyrics_->offset() + 0.5); });
-    moreMenu->addAction("Retrasar la letra 0,5 s", this, [this] { lyrics_->setOffset(lyrics_->offset() - 0.5); });
+    moreMenu->addAction("Adelantar la letra 0,5 s", this, [this] { nudgeLyrics(0.5); });
+    moreMenu->addAction("Retrasar la letra 0,5 s", this, [this] { nudgeLyrics(-0.5); });
     moreMenu->addAction("Buscar otra vez", refetch, &QToolButton::click);
     moreMenu->addAction("Corregir título y artista…", this, &MainWindow::editPlayingTags);
     lyricsMore_->setMenu(moreMenu);
     lyricsMore_->setPopupMode(QToolButton::InstantPopup);
     lyricsMore_->setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }");
     lyricsSource_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    lyricsSource_->installEventFilter(this);
     ev->addLayout(modeRow);
 
     pages_ = new QStackedWidget;
@@ -568,12 +584,13 @@ QWidget *MainWindow::buildNowPane()
     connect(lyricsTab_, &QToolButton::clicked, this, [=, this] { showPage(lyrics_); });
     connect(eqTab_, &QToolButton::clicked, this, [=, this] { showPage(eq_); });
     connect(specTab_, &QToolButton::clicked, this, [=, this] { showPage(spectrum_); });
-    connect(earlier, &QToolButton::clicked, this, [this] { lyrics_->setOffset(lyrics_->offset() + 0.5); });
-    connect(later, &QToolButton::clicked, this, [this] { lyrics_->setOffset(lyrics_->offset() - 0.5); });
+    connect(earlier, &QToolButton::clicked, this, [this] { nudgeLyrics(0.5); });
+    connect(later, &QToolButton::clicked, this, [this] { nudgeLyrics(-0.5); });
     connect(refetch, &QToolButton::clicked, this, [this] {
         if (!playingList_) return;
         if (const Item *it = playingList_->find(playingUid_)) {
             TrackInfo t = it->info;
+            if (t.path == lyricsTrack_.path) t.lyrics = lyricsTrack_.lyrics;   // the lists don't keep the tag's
             lyricsToken_ = nextToken_++;
             lyrics_->setLyrics({});
             fetcher_->request(t, lyricsToken_, true);
@@ -606,8 +623,6 @@ QWidget *MainWindow::buildTransport()
     total_ = new QLabel("0:00");
     for (QLabel *l : {elapsed_, total_}) {
         l->setProperty("role", "dim");
-        l->setMinimumWidth(44);
-        l->setFont(QFont(QFontDatabase::systemFont(QFontDatabase::FixedFont).family(), 10));
     }
     elapsed_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     seek_ = new Bar;
@@ -622,7 +637,7 @@ QWidget *MainWindow::buildTransport()
     extrasBtn_ = new GlyphButton(Glyph::Lyrics, 18, "Mostrar / ocultar letra, ecualizador y espectro (Ctrl+K)");
     extrasBtn_->setCheckable(true);
     extrasBtn_->setChecked(true);
-    auto *sideBtn = new GlyphButton(Glyph::Sidebar, 18, "Mostrar / ocultar la lista");
+    auto *sideBtn = sideBtn_ = new GlyphButton(Glyph::Sidebar, 18, "Mostrar / ocultar la lista");
     sleepBtn_ = new GlyphButton(Glyph::Sleep, 18, "Temporizador para dormir");
     sleepBtn_->setCheckable(true);   // drawn lit: a timer is running
     sleepBtn_->setChecked(true);
@@ -736,11 +751,24 @@ void MainWindow::setTitleText(const QString &text)
 void MainWindow::updateModeRow()
 {
     const bool lyricsPage = pages_->currentWidget() == lyrics_;
-    // the now-playing pane is the whole width when stacked, ~45 % side by side
-    const bool wide = nowPane_->width() >= 600;
+    // the three tools when they fit beside the whole caption; otherwise "⋯"
+    const int spacing = 4;
+    int need = 48 + lyricsSource_->fontMetrics().horizontalAdvance(lyricsCaption_) + 16;
+    for (QToolButton *b : {lyricsTab_, eqTab_, specTab_}) need += b->sizeHint().width() + spacing;
+    for (QWidget *w : lyricsTools_) need += w->sizeHint().width() + spacing;
+    const bool wide = nowPane_->width() >= need;
     lyricsSource_->setVisible(lyricsPage);
     for (QWidget *w : lyricsTools_) w->setVisible(lyricsPage && wide);
     lyricsMore_->setVisible(lyricsPage && !wide);
+    elideLyricsCaption();
+}
+
+// Cut in the middle: the end is where the ± adjustment is.
+void MainWindow::elideLyricsCaption()
+{
+    const QString s = lyricsSource_->fontMetrics().elidedText(lyricsCaption_, Qt::ElideMiddle, lyricsSource_->width());
+    if (lyricsSource_->text() != s) lyricsSource_->setText(s);
+    lyricsSource_->setToolTip(s != lyricsCaption_ ? lyricsCaption_ : QString());
 }
 
 void MainWindow::setExtrasVisible(bool on)
@@ -756,10 +784,10 @@ void MainWindow::setExtrasVisible(bool on)
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
     if (o == nowPane_ && e->type() == QEvent::Resize) fitCover();
-    if (o == listPane_ && e->type() == QEvent::Resize && logoBtn_) {   // Biblioteca | Listas come first
-        logoBtn_->setToolButtonStyle(listPane_->width() < 300 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
-        logoBtn_->setVisible(listPane_->width() >= 230);
-    }
+    if (o == lyricsSource_ && e->type() == QEvent::Resize) elideLyricsCaption();
+    if (o == titleBar_ && e->type() == QEvent::Resize)   // a narrow window keeps only the logo's icon
+        logoBtn_->setToolButtonStyle(titleBar_->width() < Theme::get().px(430) ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+    if (o == watchedWindow_ && e->type() == QEvent::Expose) updateExposed();
     if (table_ && o == table_->horizontalHeader() && e->type() == QEvent::Resize) {
         // Qt runs the vertical scrollbar beside the column header too; start it at the first song
         const QString css = QString("QScrollBar:vertical { margin-top: %1px; }").arg(table_->horizontalHeader()->height());
@@ -842,6 +870,7 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     // then shuffle/repeat, so the transport never forces the window wider
     vol_->setVisible(width() >= 720);
     shuffleBtn_->setVisible(width() >= 520);
+    total_->setVisible(width() >= Theme::get().px(460));
     repeatBtn_->setVisible(width() >= 520);
     if (stacked == (split_->orientation() == Qt::Vertical)) return;
     if (isVisible()) (stacked ? splitH_ : splitV_) = split_->saveState();   // remember the layout being left
@@ -855,6 +884,14 @@ void MainWindow::resizeEvent(QResizeEvent *e)
         const int len = stacked ? split_->height() : split_->width();
         split_->setSizes(stacked ? QList<int>{int(len * 0.6), int(len * 0.4)} : QList<int>{int(len * 0.56), int(len * 0.44)});
     });
+}
+
+void MainWindow::showEvent(QShowEvent *e)
+{
+    QMainWindow::showEvent(e);
+    if (watchedWindow_ == windowHandle()) return;
+    watchedWindow_ = windowHandle();
+    if (watchedWindow_) watchedWindow_->installEventFilter(this);
 }
 
 void MainWindow::keyPressEvent(QKeyEvent *e)
@@ -882,13 +919,22 @@ QWidget *MainWindow::buildListPane()
     auto *v = new QVBoxLayout(pane);
     v->setContentsMargins(3, 3, 3, 3);   // keeps the square children clear of the rounded corners
     v->setSpacing(0);
-    auto *modeRow = new QFrame;
-    modeRow->setProperty("role", "panel");
-    auto *h = new QHBoxLayout(modeRow);
-    h->setContentsMargins(3, 3, 6, 4);
+    listStack_ = new QStackedWidget;
+    listStack_->addWidget(libView_);
+    listStack_->addWidget(buildPlaylistPane());
+    v->addWidget(listStack_, 1);
+    return pane;
+}
+
+QWidget *MainWindow::buildTitleBar()
+{
+    auto *bar = titleBar_ = new TitleBar;
+    bar->setObjectName("titlebar");
+    auto *h = titleRow_ = new QHBoxLayout(bar);
+    h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(6);
+    h->addSpacing(kGap);
     h->addWidget(logoBtn_ = buildLogoButton());
-    pane->installEventFilter(this);   // a narrow list keeps only the logo's icon
     modeLib_ = new QToolButton;
     modeLib_->setText("Biblioteca");
     modeLib_->setToolTip("Tu música por álbumes, artistas y carpetas (Ctrl+B)");
@@ -902,15 +948,105 @@ QWidget *MainWindow::buildListPane()
         b->setFocusPolicy(Qt::NoFocus);
         h->addWidget(b);
     }
-    h->addStretch();
-    v->addWidget(modeRow);
-    listStack_ = new QStackedWidget;
-    listStack_->addWidget(libView_);
-    listStack_->addWidget(buildPlaylistPane());
-    v->addWidget(listStack_, 1);
-    connect(modeLib_, &QToolButton::clicked, this, [this] { setLibraryShown(true); });
-    connect(modeLists_, &QToolButton::clicked, this, [this] { setLibraryShown(false); });
-    return pane;
+    h->addStretch(1);
+    winButtons_ = new WindowButtons;
+    connect(winButtons_, &WindowButtons::pressed, this, [this](WinButtons::Button b) {
+        if (b == WinButtons::Close) close();
+        else if (b == WinButtons::Maximize) toggleMaximized(this);
+        else showMinimized();
+    });
+    bar->installEventFilter(this);
+    auto show = [this](bool library) {
+        sideBtn_->setChecked(true);   // the list may be hidden
+        setLibraryShown(library);
+    };
+    connect(modeLib_, &QToolButton::clicked, this, [show] { show(true); });
+    connect(modeLists_, &QToolButton::clicked, this, [show] { show(false); });
+    return bar;
+}
+
+void MainWindow::placeWindowButtons()
+{
+    const QString where = Settings::get().windowButtonsPosition;
+    const int gap = int(WinButtons::margin(WinButtons::fromKey(Settings::get().windowButtons)));
+    winButtons_->restyle();
+    titleRow_->removeWidget(winButtons_);
+    const bool left = where == "left";
+    if (left) titleRow_->insertWidget(0, winButtons_);
+    else titleRow_->addWidget(winButtons_);
+    titleRow_->setContentsMargins(left ? gap : 0, 0, left ? 0 : gap, 0);
+    winButtons_->setVisible(where != "hidden");
+}
+
+void MainWindow::openSettings()
+{
+    if (auto *open = findChild<SettingsDialog *>()) {
+        open->raise();
+        open->activateWindow();
+        return;
+    }
+    auto *d = new SettingsDialog(this);
+    connect(d, &SettingsDialog::changed, this, &MainWindow::reloadTheme);
+    d->show();
+}
+
+void MainWindow::applyAppearance()
+{
+    const Theme &t = Theme::get();
+    titleBar_->setFixedHeight(t.px(34));
+    placeWindowButtons();
+    table_->verticalHeader()->setDefaultSectionSize(t.px(23));
+    auto *hh = table_->horizontalHeader();
+    if (hh->count() == Playlist::ColCount) {
+        hh->resizeSection(Playlist::ColState, t.px(24));
+        hh->resizeSection(Playlist::ColNo, t.px(38));
+        hh->resizeSection(Playlist::ColTime, t.px(78));
+    }
+    QFont clock(QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+    clock.setPixelSize(t.px(13));
+    for (QLabel *l : {elapsed_, total_}) {
+        l->setFont(clock);
+        l->setMinimumWidth(t.px(44));
+    }
+    lyrics_->restyle();
+    libView_->restyle();
+    if (isVisible()) {
+        setTitleText(fullTitle_);
+        fitCover();
+    }
+}
+
+void MainWindow::updateExposed()
+{
+    const bool on = watchedWindow_ && watchedWindow_->isExposed();
+    engine_->setWatched(on);
+    lyrics_->setExposed(on);
+    spectrum_->setExposed(on);
+}
+
+// Moves the synced lyrics against the song, and remembers it for this song.
+void MainWindow::nudgeLyrics(double seconds)
+{
+    if (!lyrics_->lyrics().synced) return;
+    lyrics_->setOffset(lyrics_->offset() + seconds);
+    if (!lyricsTrack_.path.isEmpty()) setLyricsOffset(lyricsTrack_, lyrics_->offset());
+    showLyricsCaption();
+}
+
+void MainWindow::showLyricsCaption()
+{
+    const Lyrics &l = lyrics_->lyrics();
+    QString s = l.isEmpty() ? QString() : l.source + (l.synced ? "" : " · sin sincronizar");
+    // with the sign of the button that does it: − brings the lyrics forward
+    if (const double o = -lyrics_->offset(); l.synced && o != 0)
+        s += QString(" · %1%2 s").arg(o < 0 ? "−" : "+", QLocale("es_ES").toString(std::abs(o), 'f', 1));
+    setLyricsCaption(s);
+}
+
+void MainWindow::setLyricsCaption(const QString &text)
+{
+    lyricsCaption_ = text;
+    updateModeRow();
 }
 
 // Sonata's icon and name, top left: the application menu.
@@ -953,6 +1089,7 @@ QToolButton *MainWindow::buildLogoButton()
     add("Ir a la canción que suena", "Ctrl+J", [this] { jumpToPlaying(); });
     add("Editar etiquetas…", "Ctrl+I", [this] { editPlayingTags(); });
     m->addSeparator();
+    add("Ajustes…", "Ctrl+,", [this] { openSettings(); });
     add("Salir", "Ctrl+Q", [this] { close(); });
     for (QAction *a : {lib, lists, lyr, eq, spec, extras}) a->setCheckable(true);
     connect(m, &QMenu::aboutToShow, this, [=, this] {
@@ -1473,10 +1610,11 @@ void MainWindow::showTrack(const Item *it)
     // cover + full tags (embedded lyrics) off the GUI thread
     lyricsToken_ = nextToken_++;
     const quint64 ltok = lyricsToken_;
+    lyricsTrack_ = {};
     lyrics_->setOffset(0);
     lyrics_->setLyrics({});
     lyrics_->setStatus("");
-    lyricsSource_->clear();
+    setLyricsCaption({});
     const QString path = t.path;
     const TrackInfo known = t;
     struct Res {
@@ -1488,7 +1626,9 @@ void MainWindow::showTrack(const Item *it)
     connect(w, &QFutureWatcher<Res>::finished, this, [this, w, ltok, known] {
         w->deleteLater();
         if (ltok != lyricsToken_) return;
-        Res r = w->result();
+        Res r = w->future().takeResult();
+        lyricsTrack_ = r.info;
+        lyrics_->setOffset(lyricsOffset(r.info));
         if (known.scanned && (r.info.mtime != known.mtime || r.info.size != known.size)) {
             // retagged by another program since the list read it
             for (Playlist *l : allLists()) l->updateInfo(r.info.path, r.info);
@@ -1498,19 +1638,28 @@ void MainWindow::showTrack(const Item *it)
         artFile_ = r.art;
         emit metadataChanged();
         fetcher_->request(r.info, ltok);
+        r = {};
+#ifdef __GLIBC__
+        malloc_trim(0);     // decoding a cover takes many times what is kept of it
+#endif
     });
-    w->setFuture(QtConcurrent::run([path, known] {
+    // no larger than the cover ever gets on this screen
+    const int side = std::min(1000, int(480 * devicePixelRatioF()));
+    w->setFuture(QtConcurrent::run([path, known, side] {
         Res r;
         r.info = readTrackInfo(path);
         if (r.info.duration <= 0) r.info.duration = known.duration;
-        QImage img = readCover(path);
+        QImage img = readCover(path, side);
         if (!img.isNull()) {
-            if (img.width() > 1000 || img.height() > 1000) img = img.scaled(1000, 1000, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            if (img.width() > side || img.height() > side) img = img.scaled(side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             r.img = img;
             // for MPRIS (the bar / notifications)
             const QByteArray key = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha1).toHex();
             r.art = cacheDir("art") + '/' + key + ".jpg";
-            img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(r.art, "JPG", 88);
+            // written once, and again only if the song or its folder changed since
+            const QFileInfo art(r.art), song(path);
+            if (!art.exists() || art.lastModified() < std::max(song.lastModified(), QFileInfo(song.path()).lastModified()))
+                img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(r.art, "JPG", 88);
         }
         return r;
     }));
@@ -1578,9 +1727,11 @@ void MainWindow::editTags(Playlist *pl, const QList<int> &rows)
             showTags(t);
             emit metadataChanged();
             lyricsToken_ = nextToken_++;
+            lyricsTrack_ = t;
+            lyrics_->setOffset(lyricsOffset(t));
             lyrics_->setLyrics({});
             lyrics_->setStatus("");
-            lyricsSource_->clear();
+            setLyricsCaption({});
             fetcher_->request(t, lyricsToken_, true);
         }
         updateStatus();
@@ -1831,9 +1982,10 @@ void MainWindow::loadState()
     proxy_->setSourceModel(currentList());
 
     auto *hh = table_->horizontalHeader();
-    hh->resizeSection(Playlist::ColState, 24);
-    hh->resizeSection(Playlist::ColNo, 38);
-    hh->resizeSection(Playlist::ColTime, 78);
+    const Theme &th = Theme::get();
+    hh->resizeSection(Playlist::ColState, th.px(24));
+    hh->resizeSection(Playlist::ColNo, th.px(38));
+    hh->resizeSection(Playlist::ColTime, th.px(78));
     for (int c : {Playlist::ColState, Playlist::ColNo, Playlist::ColTime}) hh->setSectionResizeMode(c, QHeaderView::Fixed);
     hh->setSectionResizeMode(Playlist::ColTitle, QHeaderView::Stretch);
     hh->setStretchLastSection(false);
@@ -1845,9 +1997,7 @@ void MainWindow::loadState()
     if (splitH_.isEmpty() || !split_->restoreState(splitH_)) split_->setSizes({620, 480});
     split_->setOrientation(Qt::Horizontal);   // resizeEvent decides the real layout
     if (!o.value("listVisible").toBool(true)) {
-        listPane_->hide();
-        for (auto *b : findChildren<GlyphButton *>())
-            if (b->text() == Glyph::Sidebar) b->setChecked(false);
+        sideBtn_->setChecked(false);
     }
 
     setVolume(o.value("volume").toDouble(1.0));
@@ -1951,6 +2101,7 @@ bool MainWindow::resumeFromLibrary(const QJsonObject &pj)
 void MainWindow::changeEvent(QEvent *e)
 {
     QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::WindowStateChange && winButtons_) winButtons_->update();   // maximise / restore
     if (e->type() != QEvent::ActivationChange || !isActiveWindow()) return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - lastRefresh_ < 60000) return;
@@ -1963,6 +2114,7 @@ void MainWindow::reloadTheme()
 {
     Theme::get().load();
     Theme::get().apply();
+    applyAppearance();
     for (QWidget *w : findChildren<QWidget *>()) w->update();
     if (auto *m = proxy_->sourceModel()) emit static_cast<Playlist *>(m)->dataChanged(m->index(0, 0), m->index(m->rowCount() - 1, Playlist::ColCount - 1));
 }

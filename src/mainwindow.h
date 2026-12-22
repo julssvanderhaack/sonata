@@ -13,6 +13,10 @@ class QLineEdit;
 class QMimeData;
 class QScrollArea;
 class PlaylistFilter;
+class QHBoxLayout;
+class QWindow;
+class TitleBar;
+class WindowButtons;
 class QSplitter;
 class QStackedWidget;
 class QTabBar;
@@ -67,6 +71,7 @@ protected:
     void closeEvent(QCloseEvent *) override;
     void changeEvent(QEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
+    void showEvent(QShowEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     bool eventFilter(QObject *o, QEvent *e) override;
     void dragEnterEvent(QDragEnterEvent *) override;
@@ -74,7 +79,14 @@ protected:
     void dropEvent(QDropEvent *) override;
 
 private:
-    QWidget *buildListPane();       // "Biblioteca | Listas" over the two
+    QWidget *buildTitleBar();       // logo and menu, "Biblioteca | Listas", window buttons; moves the window
+    QWidget *buildListPane();
+    void placeWindowButtons();
+    Q_INVOKABLE void openSettings();
+    void applyAppearance();         // sizes that depend on the fonts chosen
+    void updateExposed();           // nothing moves while the window can't be seen
+    void nudgeLyrics(double seconds);
+    void showLyricsCaption();
     QToolButton *buildLogoButton();   // Sonata's icon and name: the application menu
     void jumpToPlaying();
     QWidget *buildPlaylistPane();
@@ -88,6 +100,8 @@ private:
     void setExtrasVisible(bool on);
     void fitCover();
     void updateModeRow();
+    void elideLyricsCaption();
+    void setLyricsCaption(const QString &text);
     void setTitleText(const QString &text);
     bool dropFiles(const QMimeData *m, int row);   // from the file manager: add, never move/play
     Playlist *addList(Playlist *pl, bool select);
@@ -131,6 +145,11 @@ private:
     LibraryView *libView_;
     QStackedWidget *listStack_;
     QToolButton *modeLib_, *modeLists_, *logoBtn_ = nullptr;
+    TitleBar *titleBar_ = nullptr;
+    QHBoxLayout *titleRow_ = nullptr;
+    WindowButtons *winButtons_ = nullptr;
+    QWindow *watchedWindow_ = nullptr;
+    TrackInfo lyricsTrack_;   // whose lyrics are on screen, with the ones in its tags
 
     // widgets
     QTabBar *tabs_ = nullptr;
@@ -147,6 +166,7 @@ private:
     QList<QWidget *> lyricsTools_;
     QToolButton *lyricsMore_ = nullptr;
     QString fullTitle_;
+    QString lyricsCaption_;
     bool extrasWanted_ = true;   // lyrics/EQ button state; fitCover() shows them when they fit
     QByteArray splitV_, splitH_;   // splitter state stacked (half screen) and side by side
     QToolButton *lyricsTab_, *eqTab_, *specTab_;
@@ -180,6 +200,7 @@ private:
     bool stopAfterTrack_ = false;
     int fadeStep_ = 0;
     float fadeFrom_ = 1;
+    GlyphButton *sideBtn_ = nullptr;
     GlyphButton *sleepBtn_;
     quint64 shufflePlanned_ = 0;
     qint64 lastRefresh_ = 0;   // msecs: tags re-checked when the window comes back
